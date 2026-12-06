@@ -983,3 +983,49 @@ open_task_folder_on_completion = true
 # subtitle_background_enabled = false
 # subtitle_background_color = "#000000"
 # rounded_subtitle_background = false
+
+# AI UGC Studio. Only live UGC jobs use these services.
+[ugc.llm]
+base_url = "https://api.openai.com/v1"
+model = "gpt-6-luna"
+api_key = "" # Prefer UGC_LLM_API_KEY
+
+[ugc.image]
+base_url = "https://api.openai.com/v1"
+model = "gpt-image-2.6-flare"
+size = "1152x2048"
+api_key = "" # Prefer UGC_IMAGE_API_KEY. Empty uses the local demo image.
+
+[ugc.i2v]
+endpoint = ""
+model = "" # Optional gateway model
+send_audio = false # Include hook.mp3 without a portrait. With a portrait both are sent.
+api_key = "" # UGC_I2V_API_KEY
+
+[ugc.tts]
+provider = "edge" # edge (free), openai (gpt-4o-mini-tts), elevenlabs, or fish_audio
+base_url = "https://api.openai.com/v1"
+model = "gpt-4o-mini-tts"
+voice = "coral"
+instructions = "Speak like an authentic 25-year-old American filming a casual TikTok selfie video. Conversational, relatable, slight frustration in the opening hook, natural breathing and fast pacing. Never sound like a corporate ad or news anchor."
+api_key = "" # Prefer UGC_TTS_API_KEY
+
+[ugc.talking_actor]
+provider = "gateway" # gateway, async_poll, or xyq_cli
+endpoint = ""
+status_endpoint = "" # Include {job_id} for async_poll
+api_key = "" # Prefer UGC_TALKING_ACTOR_API_KEY (or XYQ_ACCESS_KEY for xyq_cli)
+model = "" # e.g. Seedance_2.0_mini / Seedance_2.0_mini_lite / Seedance_2.5 for xyq_cli
+resolution = "480p" # 480p (lowest cost), 720p, or 1080p for xyq_cli
+extract_frame_for_video = true # For xyq_cli, send first frame as --image to avoid reference-video billing
+keep_native_audio = true # For xyq_cli hook_then_demo, keep Seedance native voice for exact lip-sync
+timeout_sec = 240
+
+# Illustrative USD estimates. Set to match your own provider and plan.
+[ugc.prices]
+llm_input_per_million = 0.10
+llm_output_per_million = 0.50
+image_per_call = 0.04
+i2v_per_call = 0.0
+talking_actor_per_call = 0.0
+tts_per_thousand = 0.0

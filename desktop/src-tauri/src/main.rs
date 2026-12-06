@@ -19,8 +19,8 @@ mod windows;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use tauri::{
-    webview::NewWindowResponse, Manager, RunEvent, Url, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder, WindowEvent,
+    webview::{DownloadEvent, NewWindowResponse},
+    Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 
 struct Backend {
@@ -148,6 +148,53 @@ fn open_system_browser(url: &Url) {
     }
 }
 
+fn unique_download_path(dir: &Path, suggested: &Path) -> PathBuf {
+    let _ = fs::create_dir_all(dir);
+    let raw_name = suggested
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::trim)
+        .filter(|n| !n.is_empty() && !n.starts_with('.'))
+        .unwrap_or("UGC_Studio_download.mp4");
+    let candidate = dir.join(raw_name);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let stem = Path::new(raw_name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("UGC_Studio_download");
+    let ext = Path::new(raw_name).extension().and_then(|e| e.to_str());
+    for n in 1..=9999 {
+        let name = match ext {
+            Some(ext) if !ext.is_empty() => format!("{stem} ({n}).{ext}"),
+            _ => format!("{stem} ({n})"),
+        };
+        let next = dir.join(name);
+        if !next.exists() {
+            return next;
+        }
+    }
+    candidate
+}
+
+fn reveal_in_file_manager(path: &Path) {
+    let target = path.to_path_buf();
+    thread::spawn(move || {
+        #[cfg(target_os = "macos")]
+        let _ = Command::new("/usr/bin/open").arg("-R").arg(&target).status();
+        #[cfg(windows)]
+        let _ = Command::new("explorer.exe")
+            .arg(format!("/select,{}", target.display()))
+            .status();
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if let Some(parent) = target.parent() {
+            let _ = Command::new("xdg-open").arg(parent).status();
+        }
+    });
+}
+
 fn show_startup_error(window: &WebviewWindow, log_path: &Path, error: &str) {
     let message = format!("启动失败。{error}。日志位于 {}", log_path.display());
     if let Ok(message) = serde_json::to_string(&message) {
@@ -184,12 +231,17 @@ fn main() {
                 .path()
                 .document_dir()
                 .or_else(|_| app.path().home_dir().map(|home| home.join("Documents")))?;
-            let storage = documents.join("MoneyPrinterTurbo").join("storage");
+            let storage = documents.join("UGC Studio").join("storage");
+            let downloads_dir = app
+                .path()
+                .download_dir()
+                .or_else(|_| app.path().home_dir().map(|home| home.join("Downloads")))
+                .unwrap_or_else(|_| documents.clone());
             let local_url: Arc<OnceLock<Url>> = Arc::default();
             let allowed_url = local_url.clone();
             let window =
                 WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                    .title("MoneyPrinterTurbo")
+                    .title("UGC Studio")
                     .inner_size(1360.0, 930.0)
                     .min_inner_size(920.0, 660.0)
                     .prevent_overflow()
@@ -214,6 +266,23 @@ fn main() {
                     .on_new_window(|url, _| {
                         open_system_browser(&url);
                         NewWindowResponse::Deny
+                    })
+                    .on_download(move |_webview, event| {
+                        match event {
+                            DownloadEvent::Requested { destination, .. } => {
+                                let target = unique_download_path(&downloads_dir, destination);
+                                *destination = target;
+                            }
+                            DownloadEvent::Finished {
+                                path: Some(saved),
+                                success: true,
+                                ..
+                            } => {
+                                reveal_in_file_manager(&saved);
+                            }
+                            _ => {}
+                        }
+                        true
                     })
                     .build()?;
             #[cfg(windows)]

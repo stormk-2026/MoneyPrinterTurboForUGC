@@ -6,6 +6,7 @@ import socket
 import sys
 import threading
 import time
+from collections.abc import Mapping
 from pathlib import Path
 
 import uvicorn
@@ -13,6 +14,14 @@ from imageio_ffmpeg import get_ffmpeg_exe
 from streamlit import App, config
 
 from app import desktop_storage, paths
+
+
+def resolve_desktop_entry(env: Mapping[str, str] | None = None) -> Path:
+    """Choose only a bundled UI, independent of the desktop working directory."""
+    settings = os.environ if env is None else env
+    mode = settings.get("MPT_DESKTOP_UI", "ugc").strip().lower()
+    entry = "Main.py" if mode == "classic" else "ugc_studio.py"
+    return paths.SOURCE_ROOT / "webui" / entry
 
 
 def _watch_desktop(server: uvicorn.Server, ready_file: Path) -> None:
@@ -34,12 +43,19 @@ def _watch_desktop(server: uvicorn.Server, ready_file: Path) -> None:
 
 def run(ready_file: Path) -> None:
     os.environ["MPT_DESKTOP"] = "1"
-    desktop_storage.configure_at_startup(os.environ.get("MPT_DESKTOP_STORAGE_DEFAULT", ""))
+    desktop_storage.configure_at_startup(
+        os.environ.get("MPT_DESKTOP_STORAGE_DEFAULT", "")
+    )
+    entry = resolve_desktop_entry()
+    if entry.name == "ugc_studio.py":
+        for library in ("ugc_actors", "ugc_hooks"):
+            paths.resource_directory(library)
     media_tools = Path(__file__).resolve().with_name("tools")
+    if media_tools.is_dir():
+        os.environ["UGC_BUNDLED_TOOLS_DIR"] = str(media_tools)
+        os.environ["PATH"] = str(media_tools) + os.pathsep + os.environ.get("PATH", "")
     ffmpeg = media_tools / ("ffmpeg.exe" if sys.platform == "win32" else "ffmpeg")
     if ffmpeg.is_file():
-        # MoviePy 使用绝对路径，pydub 等调用方则通过 PATH 查找 ffprobe。
-        os.environ["PATH"] = str(media_tools) + os.pathsep + os.environ.get("PATH", "")
         os.environ.setdefault("IMAGEIO_FFMPEG_EXE", str(ffmpeg))
     else:
         os.environ.setdefault("IMAGEIO_FFMPEG_EXE", get_ffmpeg_exe())
@@ -52,6 +68,11 @@ def run(ready_file: Path) -> None:
         "server.headless": True,
         "browser.gatherUsageStats": False,
         "client.toolbarMode": "minimal",
+        "theme.base": "dark",
+        "theme.primaryColor": "#8B5CF6",
+        "theme.backgroundColor": "#0B0F19",
+        "theme.secondaryBackgroundColor": "#121826",
+        "theme.textColor": "#F1F5F9",
     }.items():
         config.set_option(key, value)
 
@@ -60,7 +81,7 @@ def run(ready_file: Path) -> None:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
         config.set_option("server.port", port)
-        app = App(paths.SOURCE_ROOT / "webui" / "Main.py")
+        app = App(entry)
         server = uvicorn.Server(
             uvicorn.Config(app, host="127.0.0.1", port=port, access_log=False)
         )

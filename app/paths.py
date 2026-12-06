@@ -72,6 +72,33 @@ def _copy_missing_resource(source: Path, target: Path) -> None:
 def resource_directory(sub_dir: str = "") -> Path:
     root = runtime_root()
     target = root / "resource" / sub_dir
+    # Only seed guides and curated presets. Never copy personal uploads
+    # when switching MPT_HOME inside a source checkout.
+    private = {"ugc_actors", "ugc_hooks"}
+    preset_subdirs = {"ugc_actors": "actors", "ugc_hooks": "hooks"}
+    if Path(sub_dir).parts and Path(sub_dir).parts[0] in private:
+        if target.resolve() != root.resolve() / "resource" / sub_dir:
+            raise ValueError("Unsafe resource directory.")
+        target.mkdir(parents=True, exist_ok=True)
+        if sub_dir in private:
+            base = SOURCE_ROOT if is_source_checkout() else BUNDLED_ROOT
+            guide = base / "resource" / sub_dir / "README.txt"
+            if guide.is_file() and guide.resolve() == guide:
+                _copy_missing_resource(guide, target / "README.txt")
+            preset_origin = base / "resource" / "ugc_presets" / preset_subdirs[sub_dir]
+            if preset_origin.is_dir() and preset_origin.resolve() == preset_origin:
+                for source in preset_origin.rglob("*"):
+                    rel = source.relative_to(preset_origin)
+                    destination = target / rel
+                    if (
+                        source.is_file()
+                        and not any(part.startswith(".") for part in rel.parts)
+                        and rel.name != "README.txt"
+                        and source.resolve() == source
+                        and destination.resolve() == destination
+                    ):
+                        _copy_missing_resource(source, destination)
+        return target
     if is_source_checkout() and root == SOURCE_ROOT:
         return target
 
@@ -80,6 +107,8 @@ def resource_directory(sub_dir: str = "") -> Path:
     origin = (SOURCE_ROOT if is_source_checkout() else BUNDLED_ROOT) / "resource" / sub_dir
     if origin.is_dir():
         for source in origin.rglob("*"):
+            if not sub_dir and source.relative_to(origin).parts[0] in private:
+                continue
             if source.is_file() and not source.name.startswith("."):
                 _copy_missing_resource(source, target / source.relative_to(origin))
     return target

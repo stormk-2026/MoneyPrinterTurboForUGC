@@ -99,7 +99,7 @@ pub fn confirm_exit(window: &tauri::Window) -> bool {
     let Ok(owner) = window.hwnd() else {
         return false;
     };
-    let title: Vec<u16> = "退出 MoneyPrinterTurbo\0".encode_utf16().collect();
+    let title: Vec<u16> = "退出 UGC Studio\0".encode_utf16().collect();
     let message: Vec<u16> = "确定要退出吗？退出会中断正在生成的视频。\0"
         .encode_utf16()
         .collect();

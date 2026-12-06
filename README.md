@@ -1,3 +1,11 @@
+## UGC Studio
+
+本 fork 新增了面向产品录屏的 UGC 工作台，支持演员库、口播、上下分屏、画中画和批量剪辑。可运行网页版、FastAPI 或自行构建桌面版。
+
+**[查看 UGC Studio 安装、配置和使用指南](README_UGC.md)**。工作台生成视频可能产生接口费用。免费离线验证请用指南中的测试或 API 干跑模式。
+
+下方保留 MoneyPrinterTurbo 上游说明，其中的发布链接指向原版。
+
 <div align="center">
 
 # MoneyPrinterTurbo 💸

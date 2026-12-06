@@ -26,6 +26,7 @@ dependencies = [
     # 与 requirements.txt 保持一致：PyAV 19 移除了 Whisper 使用的参数。
     "av<19",
     "toml==0.10.2",
+    "tomlkit>=0.13.3,<1",
     "imageio-ffmpeg==0.6.0",
     "loguru==0.7.3",
     "dashscope==1.20.14",
@@ -73,7 +74,7 @@ dev = [
 "webui/Main.py" = ["E402"]
 
 [tool.pytest.ini_options]
-testpaths = ["test"]
+testpaths = ["test", "tests"]
 
 [tool.coverage.run]
 # 统计分支覆盖率可以识别“代码行执行了，但条件的另一条分支从未验证”的情况，
@@ -108,6 +109,11 @@ packages = ["app", "webui"]
 "resource/fonts/UTM Kabel KT.ttf" = "app/_assets/resource/fonts/UTM Kabel KT.ttf"
 "resource/songs" = "app/_assets/resource/songs"
 "resource/public" = "app/_assets/resource/public"
+# Actor portraits and reaction clips are private, even in source builds.
+"resource/ugc_actors/README.txt" = "app/_assets/resource/ugc_actors/README.txt"
+"resource/ugc_hooks/README.txt" = "app/_assets/resource/ugc_hooks/README.txt"
+# Curated company preset packs (empty by default; drop approved actors/hooks here before packaging).
+"resource/ugc_presets" = "app/_assets/resource/ugc_presets"
 
 [tool.hatch.build]
 exclude = ["**/.DS_Store", "**/__pycache__", "**/*.pyc", "**/.streamlit"]
@@ -118,6 +124,8 @@ include = [
     "/app", "/cli.py", "/webui", "/config.example.toml", "/pyproject.toml",
     "/uv.lock", "/LICENSE", "/docs/pypi-description.md", "/docs/packaging.md",
     "/test/services/test_packaging.py", "/resource/songs", "/resource/public",
+    "/resource/ugc_actors/README.txt", "/resource/ugc_hooks/README.txt",
+    "/resource/ugc_presets",
     "/resource/fonts/STHeitiMedium.ttc", "/resource/fonts/MicrosoftYaHeiBold.ttc",
     "/resource/fonts/BeVietnamPro-Bold.ttf", "/resource/fonts/BeVietnamPro-Medium.ttf",
     "/resource/fonts/Charm-Bold.ttf", "/resource/fonts/Charm-Regular.ttf",

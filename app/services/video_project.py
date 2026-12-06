@@ -396,6 +396,17 @@ class VideoProject:
             )
         return path
 
+    def _prepared_input(self, asset: dict) -> str:
+        path = self._asset_path(asset)
+        # DASH refers to external segments outside the hashed snapshot. Some
+        # FFmpeg builds omit the DASH demuxer and cannot identify the manifest
+        # to explain its rejection. Keep the demuxer whitelist in force too.
+        with path.open("rb") as source:
+            header = source.read(4096).removeprefix(b"\xef\xbb\xbf").lstrip()
+        if header.startswith(b"<") and re.search(rb"<(?:[\w.-]+:)?MPD[\s/>]", header):
+            raise ProjectError("DASH manifest is not on whitelist of prepared media")
+        return str(path)
+
     def _cached(self, stage: Stage, dependencies: dict | None = None) -> dict | None:
         folder = self.directory / "artifacts" / stage.fingerprint
         record_path = folder / "record.json"
@@ -688,7 +699,7 @@ class VideoProject:
                         "-format_whitelist",
                         PREPARED_FORMATS,
                         "-i",
-                        str(self._asset_path(scene["audio"])),
+                        self._prepared_input(scene["audio"]),
                     ]
                 else:
                     source = [
@@ -764,7 +775,7 @@ class VideoProject:
                         "-format_whitelist",
                         PREPARED_FORMATS,
                         "-i",
-                        str(self._asset_path(scene["footage"])),
+                        self._prepared_input(scene["footage"]),
                         "-i",
                         results[f"{scene['id']}:audio"]["path"],
                         "-map",
@@ -845,7 +856,7 @@ class VideoProject:
                         "-format_whitelist",
                         PREPARED_FORMATS,
                         "-i",
-                        str(self._asset_path(spec["bgm"])),
+                        self._prepared_input(spec["bgm"]),
                         "-filter_complex",
                         mix,
                         "-map",

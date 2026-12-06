@@ -36,6 +36,22 @@ debug_*.py
 test_*.py
 !test/services/test_*.py
 !test/test_*.py
+!tests/test_*.py
+/resource/ugc_hooks/*
+!/resource/ugc_hooks/.gitkeep
+!/resource/ugc_hooks/README.txt
+/resource/ugc_actors/*
+!/resource/ugc_actors/README.txt
+# Internal distribution packs and exported team settings may contain private data.
+/resource/ugc_presets/*
+!/resource/ugc_presets/README.txt
+!/resource/ugc_presets/actors/
+!/resource/ugc_presets/hooks/
+/resource/ugc_presets/actors/*
+/resource/ugc_presets/hooks/*
+!/resource/ugc_presets/actors/README.txt
+!/resource/ugc_presets/hooks/README.txt
+UGC_Studio_团队配置口令*.txt
 streamlit.log
 .coverage
 coverage.xml

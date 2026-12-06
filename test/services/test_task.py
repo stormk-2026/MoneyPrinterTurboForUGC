@@ -2560,13 +2560,20 @@ class TestTaskService(unittest.TestCase):
         "MPT_RUN_INTEGRATION_TESTS not set",
     )
     def test_task_local_materials(self):
-        task_id = "00000000-0000-0000-0000-000000000000"
+        task_id = str(uuid4())
+        self.addCleanup(shutil.rmtree, utils.task_dir(task_id))
+        # Stage the original fixtures where real local uploads are accepted.
+        # Keep path validation and the full rendering assertion enabled.
+        staging = self.enterContext(
+            tempfile.TemporaryDirectory(dir=utils.storage_dir("local_videos", create=True))
+        )
         video_materials = []
         for i in range(1, 4):
+            source = shutil.copy(os.path.join(resources_dir, f"{i}.png"), staging)
             video_materials.append(
                 MaterialInfo(
                     provider="local",
-                    url=os.path.join(resources_dir, f"{i}.png"),
+                    url=source,
                     duration=0,
                 )
             )

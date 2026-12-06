@@ -3,6 +3,7 @@ param(
     [string]$OutputRoot,
     [Parameter(Mandatory = $true)]
     [string]$MediaToolsDirectory,
+    [switch]$IncludeLocalAssets,
     [switch]$SkipArchive
 )
 
@@ -74,10 +75,10 @@ try {
     $manifest = Join-Path $PSScriptRoot 'src-tauri\Cargo.toml'
     Invoke-BuildCommand 'cargo' @('build', '--locked', '--release', '--target', $target, '--manifest-path', $manifest)
 
-    $packageName = 'MoneyPrinterTurbo-windows-x64-' + (Get-Date -Format 'yyyyMMdd-HHmmssfff')
+    $packageName = 'UGCStudio-windows-x64-' + (Get-Date -Format 'yyyyMMdd-HHmmssfff')
     $publish = Join-Path $OutputRoot $packageName
     $staging = Join-Path $OutputRoot ('.building-' + $packageName)
-    $bundleName = 'MoneyPrinterTurbo'
+    $bundleName = 'UGC Studio'
     $bundle = Join-Path $staging $bundleName
     $runtimeDestination = Join-Path $bundle 'python'
     $toolsDestination = Join-Path $bundle 'tools'
@@ -93,8 +94,14 @@ try {
     $siteDestination = Join-Path $runtimeDestination 'Lib\site-packages'
     Copy-Directory $packages $siteDestination
     if (-not (Test-Path -LiteralPath (Join-Path $runtimeDestination 'python.exe')) -or
-        -not (Test-Path -LiteralPath (Join-Path $siteDestination 'webui\Main.py'))) {
+        -not (Test-Path -LiteralPath (Join-Path $siteDestination 'webui\Main.py')) -or
+        -not (Test-Path -LiteralPath (Join-Path $siteDestination 'webui\ugc_studio.py'))) {
         throw 'The bundle is missing the Python interpreter or the WebUI.'
+    }
+    foreach ($file in 'webui\desktop.css', 'app\_assets\resource\ugc_actors\README.txt', 'app\_assets\resource\ugc_hooks\README.txt') {
+        if (-not (Test-Path -LiteralPath (Join-Path $siteDestination $file) -PathType Leaf)) {
+            throw "Missing required desktop resource $file"
+        }
     }
     Get-ChildItem $siteDestination -Directory -Filter 'mpt-*.dist-info' | ForEach-Object {
         $metadata = Join-Path $_.FullName 'direct_url.json'
@@ -110,20 +117,37 @@ try {
     foreach ($file in 'ffmpeg.exe', 'ffprobe.exe') {
         Copy-Item -LiteralPath (Join-Path $media $file) -Destination $toolsDestination
     }
+    $xyqCli = Join-Path $media 'pippit-tool-cli.exe'
+    if (Test-Path -LiteralPath $xyqCli -PathType Leaf) {
+        Copy-Item -LiteralPath $xyqCli -Destination $toolsDestination
+    }
+    if ($IncludeLocalAssets) {
+        $presetRoot = Join-Path $siteDestination 'app\_assets\resource\ugc_presets'
+        $actorsSrc = Join-Path $project 'resource\ugc_actors'
+        $hooksSrc = Join-Path $project 'resource\ugc_hooks'
+        if (Test-Path -LiteralPath $actorsSrc -PathType Container) {
+            Get-ChildItem $actorsSrc -Directory | ForEach-Object {
+                Copy-Directory $_.FullName (Join-Path $presetRoot ('actors\' + $_.Name))
+            }
+        }
+        if (Test-Path -LiteralPath $hooksSrc -PathType Container) {
+            Copy-Directory $hooksSrc (Join-Path $presetRoot 'hooks') @('/XF', 'README.txt', '.gitkeep')
+        }
+    }
     $mediaLicense = Join-Path (Split-Path -Parent $media) 'LICENSE'
     if (Test-Path -LiteralPath $mediaLicense -PathType Leaf) {
         Copy-Item -LiteralPath $mediaLicense -Destination (Join-Path $toolsDestination 'FFmpeg-LICENSE.txt')
     }
     $exe = Join-Path $env:CARGO_TARGET_DIR "$target\release\mpt-desktop.exe"
-    Copy-Item -LiteralPath $exe -Destination (Join-Path $bundle 'MoneyPrinterTurbo.exe')
+    Copy-Item -LiteralPath $exe -Destination (Join-Path $bundle 'UGC Studio.exe')
 
-    $archiveName = 'MoneyPrinterTurbo-windows-x64.zip'
+    $archiveName = 'UGC-Studio-windows-x64.zip'
     if (-not $SkipArchive) {
         $archive = Join-Path $staging $archiveName
         Invoke-BuildCommand 'tar.exe' @('-a', '-cf', $archive, '-C', $staging, $bundleName)
     }
     Rename-Item -LiteralPath $staging -NewName $packageName
-    Write-Output "APP=$publish\$bundleName\MoneyPrinterTurbo.exe"
+    Write-Output "APP=$publish\$bundleName\UGC Studio.exe"
     if (-not $SkipArchive) {
         Write-Output "ZIP=$publish\$archiveName"
     }

@@ -3,6 +3,8 @@
 <plist version="1.0">
 <dict>
     <key>NSDocumentsFolderUsageDescription</key>
-    <string>MoneyPrinterTurbo uses Documents to save videos, media and temporary files. MoneyPrinterTurbo 使用「文稿」存放视频、素材和临时文件。</string>
+    <string>UGC Studio uses Documents to save videos, media and temporary files. UGC Studio 使用「文稿」存放视频、素材和临时文件。</string>
+    <key>NSDownloadsFolderUsageDescription</key>
+    <string>UGC Studio uses Downloads to save exported videos and team setup files. UGC Studio 使用「下载」保存导出的成片和团队配置文件。</string>
 </dict>
 </plist>

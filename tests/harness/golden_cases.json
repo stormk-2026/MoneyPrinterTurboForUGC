@@ -1,0 +1,37 @@
+[
+  {
+    "product_name": "CleanBoost",
+    "language": "en",
+    "pain_point": "Out of space again?",
+    "selling_points": ["Find duplicate photos", "Preview files before deleting them"],
+    "target_audience": "Phone photographers running low on storage"
+  },
+  {
+    "product_name": "LeafSnap AI",
+    "language": "en",
+    "pain_point": "What plant is this?",
+    "selling_points": ["Identify a plant from a leaf photo", "Save the match and its care tips"],
+    "target_audience": "First-time houseplant owners"
+  },
+  {
+    "product_name": "StreakFlow",
+    "language": "en",
+    "pain_point": "I missed another check-in!",
+    "selling_points": ["Check off a daily habit in one tap", "Track streaks with a monthly subscription"],
+    "target_audience": "Busy people starting a daily routine"
+  },
+  {
+    "product_name": "SwiftPDF",
+    "language": "es",
+    "pain_point": "¿Cómo envío esto en PDF?",
+    "selling_points": ["Escanea recibos con la cámara del móvil", "Combina varias fotos en un solo PDF"],
+    "target_audience": "Profesionales que envían documentos desde el móvil"
+  },
+  {
+    "product_name": "MagGrip Pro",
+    "language": "en",
+    "pain_point": "My phone keeps sliding around!",
+    "selling_points": ["Magnetic dashboard mount", "Adjust the viewing angle while parked"],
+    "target_audience": "Commuters using navigation on their phones"
+  }
+]
