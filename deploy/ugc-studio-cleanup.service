@@ -1,0 +1,17 @@
+[Unit]
+Description=Remove expired UGC task videos
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ugc-studio
+WorkingDirectory=/opt/ugc-studio/current
+Environment=MPT_HOME=/var/lib/ugc-studio
+EnvironmentFile=/etc/ugc-studio.env
+EnvironmentFile=-/etc/ugc-studio-oss.env
+ExecStart=/var/lib/ugc-studio/venv/bin/python -m app.services.ugc.server_runtime
+UMask=0077
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/ugc-studio

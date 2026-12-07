@@ -14,7 +14,7 @@ from app.models.ugc_schema import DedupRecipe, HookEmotion, HookMode
 
 from .clip_composer import normalize_clip_to_portrait
 from .cost_tracker import Usage
-from .hook_library import list_hook_clips
+from .hook_library import select_hook_clip
 from .media import ffmpeg
 from .settings import Settings
 from .talking_actor import extract_audio_from_mp4, request_lipsync, talking_actor_ready
@@ -246,9 +246,8 @@ class LocalClipsHookProvider(BaseHookProvider):
                 round(duration_sec * 30),
                 output_path,
             )
-        clips = list_hook_clips(self.hook_emotion)
-        if clips:
-            clip = clips[(recipe.variant_index - 1) % len(clips)]
+        clip = select_hook_clip(self.hook_emotion, recipe.variant_index)
+        if clip:
             return normalize_clip_to_portrait(
                 clip, output_path, round(duration_sec * 30)
             )

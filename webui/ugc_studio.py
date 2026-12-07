@@ -6,11 +6,14 @@ import os
 import shutil
 import subprocess
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 import streamlit as st
 
 from app import paths
+from app.services.ugc import library_templates
+from app.services.ugc.object_store import ObjectStoreError
 from app.models.ugc_schema import SubtitleStyle, UGCTaskRequest, UGCTaskResult
 from app.services.ugc.actors import (
     clear_actors,
@@ -43,6 +46,7 @@ from app.services.ugc.model_catalog import (
     fetch_remote_models,
     preset_models,
 )
+from app.services.ugc.output_store import OutputExpired, clean_hook_source, signed_video
 from app.services.ugc.pipeline import UGCPipeline
 from app.services.ugc.rbac import (
     AuthUser,
@@ -696,13 +700,22 @@ _GENDER_LABELS = {
 }
 
 
+@contextmanager
+def _library_status(label: str):
+    try:
+        yield
+    except ObjectStoreError:
+        st.warning(f"{label}暂时无法连接，请稍后重试。")
+
+
 def _load_actors_cached() -> dict:
     if server_mode_enabled() and not _current_auth_user():
         return {}
     if "actors" not in st.session_state:
         try:
             st.session_state["actors"] = {a.profile.actor_id: a for a in list_actors()}
-        except (OSError, ValueError):
+        except (OSError, ValueError, RuntimeError):
+            st.warning("演员库暂时无法读取，请稍后重试。")
             return {}
     return st.session_state["actors"]
 
@@ -1479,10 +1492,63 @@ def _rbac_management_panel(auth_user: AuthUser) -> None:
                     st.rerun()
 
 
+_TEMPLATE_WIDGETS = {
+    "layout_mode": "layout", "batch_count": "batch", "language": "language",
+    "hook_emotion": "hook_emotion", "talking_actor_duration_sec": "talking_duration",
+    "body_duration_sec": "body_duration", "bgm_enabled": "bgm_enabled",
+    "subtitle_enabled": "subtitle_enabled",
+}
+
+
+def _templates_panel() -> None:
+    try:
+        names = library_templates.list_templates()
+        if names:
+            name = st.selectbox("制作模板", names, key="shared_template")
+            if st.button("应用到专业表单", key="template_apply"):
+                options = library_templates.load_template(name)
+                for field, widget in _TEMPLATE_WIDGETS.items():
+                    if field in options:
+                        st.session_state[widget] = options[field]
+                if hook := options.get("hook_mode"):
+                    st.session_state["talking"] = hook == "ai_talking_actor"
+                    if hook != "ai_talking_actor":
+                        st.session_state["hook_select"] = hook
+                if preset := options.get("subtitle_style", {}).get("preset"):
+                    st.session_state["sub_preset"] = preset
+                    _sync_subtitle_preset()
+                st.success("制作模板已应用。")
+        else:
+            st.caption("暂无共享制作模板。")
+        if not _can_manage_api_keys():
+            return
+        title = st.text_input("模板文件名（.json）", key="template_filename", placeholder="fast-test.json")
+        upload = st.file_uploader("导入制作模板 JSON（可选）", type=["json"], key="template_upload")
+        if st.button("保存共享模板", key="template_save", help="默认保存当前专业表单的制作参数。上传 JSON 时使用文件内容，同名模板将更新。"):
+            if upload:
+                if upload.size > library_templates.MAX_TEMPLATE_BYTES:
+                    raise ValueError("模板文件不能超过 64 KiB。")
+                library_templates.save_template(title or upload.name, upload.getvalue())
+            else:
+                options = {field: st.session_state[key] for field, key in _TEMPLATE_WIDGETS.items() if key in st.session_state}
+                options["hook_mode"] = "ai_talking_actor" if st.session_state.get("talking") else st.session_state.get("hook_select", "ai_image_handheld")
+                options["subtitle_style"] = {"preset": st.session_state.get("sub_preset", "default")}
+                library_templates.save_template(title, json.dumps(options).encode("utf-8"))
+            st.rerun()
+        if names and st.button("删除选中模板", key="template_delete"):
+            library_templates.delete_template(name)
+            st.rerun()
+    except (ValueError, RuntimeError, OSError) as exc:
+        _service_error("制作模板操作", exc)
+
+
 def _sidebar() -> dict:
     actors = _load_actors_cached()
     with st.sidebar:
         st.subheader("工作台管理")
+        if not server_mode_enabled() or _current_auth_user():
+            with st.expander("共享制作模板"):
+                _templates_panel()
         if server_mode_enabled():
             auth_user = _current_auth_user()
             if auth_user is None:
@@ -1509,12 +1575,13 @@ def _sidebar() -> dict:
                 with st.expander(panel_title, icon=":material/groups:"):
                     _rbac_management_panel(auth_user)
             if auth_user.role != "owner":
-                with st.expander("浏览可用演员形象", icon=":material/person:"):
+                with st.expander("浏览可用演员形象", icon=":material/person:"), _library_status("演员库"):
                     _actor_library_readonly(actors)
-                counts = count_hook_clips()
-                st.caption(
-                    f"共享情绪母片：共 {counts['total']} 条（共享素材由所有者维护）。"
-                )
+                with _library_status("母片库"):
+                    counts = count_hook_clips()
+                    st.caption(
+                        f"共享情绪母片：共 {counts['total']} 条（共享素材由所有者维护）。"
+                    )
                 return actors
         elif not _local_tools():
             st.caption(
@@ -1535,9 +1602,9 @@ def _sidebar() -> dict:
         if _can_manage_api_keys():
             with st.expander("模型与 API Key 设置", icon=":material/key:"):
                 _model_settings()
-        with st.expander("真人演员库", icon=":material/person:"):
+        with st.expander("真人演员库", icon=":material/person:"), _library_status("演员库"):
             _actor_library(actors)
-        with st.expander("本地情绪母片库（0 成本测款）", icon=":material/video_library:"):
+        with st.expander("本地情绪母片库（0 成本测款）", icon=":material/video_library:"), _library_status("母片库"):
             _hook_library_panel(actors)
         if _local_tools():
             with st.expander("本地目录", icon=":material/folder_open:"):
@@ -1723,10 +1790,25 @@ def _results(result: UGCTaskResult, dry_run: bool = False) -> None:
             with col:
                 st.markdown(f"**版本 {v.variant_index:02d}**")
                 path = task_folder / f"variant_{v.variant_index}.mp4" if task_folder else Path(v.video_path)
-                if path.is_symlink() or not path.is_file():
+                if result.status != "completed":
+                    continue
+                try:
+                    cloud_url = signed_video(path.parent, v.variant_index)
+                except OutputExpired as exc:
+                    st.info(str(exc))
+                    continue
+                except (OSError, ValueError, RuntimeError):
+                    st.warning("暂时无法读取成片，请稍后重试。")
+                    continue
+                if cloud_url:
+                    st.video(cloud_url)
+                    st.link_button("打开 / 下载 MP4", cloud_url, icon=":material/download:")
+                    st.caption("成片保留 48 小时。链接失效后，点击下方按钮重新获取。")
+                    st.button("刷新下载链接", key=f"refresh_{result.task_id}_{v.variant_index}")
+                elif path.is_symlink() or not path.is_file():
                     st.warning("成片已移动或删除。")
                     continue
-                if task_folder:
+                elif task_folder:
                     _private_video(path, result.task_id, v.variant_index)
                 else:
                     st.video(str(path))
@@ -1762,7 +1844,7 @@ def _results(result: UGCTaskResult, dry_run: bool = False) -> None:
                     f"MD5 `{v.file_md5[:8]}`  \n"
                     f"预估 USD {v.cost_usd_est:.5f}{actor_note}{res_note}{native_note}{sub_note}"
                 )
-                if not task_folder:
+                if not task_folder and not cloud_url:
                     st.download_button(
                         "下载 MP4",
                         data=path.read_bytes(),
@@ -1773,7 +1855,7 @@ def _results(result: UGCTaskResult, dry_run: bool = False) -> None:
                         width="stretch",
                         icon=":material/download:",
                     )
-                if _local_tools():
+                if not cloud_url and _local_tools():
                     reveal_label = "在访达中显示视频" if sys.platform == "darwin" else "打开视频所在目录"
                     if st.button(
                         reveal_label,
@@ -1788,7 +1870,7 @@ def _results(result: UGCTaskResult, dry_run: bool = False) -> None:
                 clean_hook = task_folder / f"clean_hook_{v.variant_index}.mp4" if task_folder else (
                     Path(v.clean_hook_path) if v.clean_hook_path else None
                 )
-                if _can_manage_api_keys() and clean_hook and not clean_hook.is_symlink() and clean_hook.is_file():
+                if _can_manage_api_keys() and v.clean_hook_path and (cloud_url or (clean_hook and not clean_hook.is_symlink() and clean_hook.is_file())):
                     with st.expander("存本条真人开场到母片库", icon=":material/bookmark_add:"):
                         emotion_only = {tag: EMOTION_LABELS[tag] for tag in EMOTION_TAGS}
                         default_emo = "frustrated"
@@ -1807,18 +1889,18 @@ def _results(result: UGCTaskResult, dry_run: bool = False) -> None:
                             key=f"save_hook_emo_{result.task_id}_{v.variant_index}",
                         )
                         if st.button(
-                            "存入本地母片库（供后续 0 成本复用）",
+                            "存入母片库，长期保留",
                             key=f"save_hook_btn_{result.task_id}_{v.variant_index}",
                             width="stretch",
                         ):
                             try:
-                                saved_hook = save_hook_clip_from_path(
-                                    clean_hook,
-                                    target_emo,
-                                    label=f"{result.task_id[:6]}_v{v.variant_index}",
-                                )
-                            except (OSError, ValueError, subprocess.SubprocessError) as exc:
-                                st.error(f"保存失败：{exc}")
+                                with clean_hook_source(path.parent, v.variant_index) as source:
+                                    saved_hook = save_hook_clip_from_path(
+                                        source, target_emo,
+                                        label=f"{result.task_id[:6]}_v{v.variant_index}",
+                                    )
+                            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                                st.error("保存母片失败，请确认成片仍在保留期内后重试。")
                             else:
                                 st.success(f"已存入 `{target_emo}/{saved_hook.name}`！")
     if report:
@@ -1833,7 +1915,7 @@ def _actor_input(actors, hook: str):
         "temp": "本次上传照片",
     }
     for key, actor in actors.items():
-        if actor.portrait_image or talking or hook == "local_clips":
+        if actor.profile.portrait_image or talking or hook == "local_clips":
             labels["actor:" + key] = actor.profile.display_name + " · " + key[:8]
     if new := st.session_state.pop("added_actor", None):
         if "actor:" + new in labels:
@@ -2300,8 +2382,8 @@ def _agent_mode_panel(actors: dict) -> None:
                 {
                     "actor_id": aid,
                     "display_name": a.profile.display_name,
-                    "has_portrait": a.portrait_image is not None,
-                    "has_video": a.reference_video is not None,
+                    "has_portrait": a.profile.portrait_image is not None,
+                    "has_video": a.profile.reference_video is not None,
                 }
                 for aid, a in actors.items()
             ]
@@ -2961,8 +3043,8 @@ def main() -> None:
         st.session_state.setdefault("batch", 1)
         batch = st.slider("生成版本数", 1, 5, key="batch")
         with st.container(horizontal=True):
-            music = st.toggle("背景音乐", value=True)
-            subtitles = st.toggle("逐词字幕", value=True)
+            music = st.toggle("背景音乐", value=True, key="bgm_enabled")
+            subtitles = st.toggle("逐词字幕", value=True, key="subtitle_enabled")
         subtitle_style = _subtitle_controls() if subtitles else SubtitleStyle()
         st.caption("将使用侧栏已配置的 LLM、配音和开场服务联网生成成片。")
         submit = st.button(

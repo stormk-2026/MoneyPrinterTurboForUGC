@@ -45,6 +45,8 @@ dependencies = [
     "filelock>=4.2.1,<5",
     # 阿拉伯字母字幕的整形与绘制（HarfBuzz + FreeType，wheel 自带，无需系统库）。
     "khatt[video]==0.4.0",
+    "alibabacloud-oss-v2>=1,<2",
+    "alibabacloud-credentials>=1,<2",
 ]
 
 [project.scripts]

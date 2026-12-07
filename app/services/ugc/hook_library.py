@@ -10,6 +10,7 @@ from uuid import uuid4
 from app import paths
 from app.models.ugc_schema import HookEmotion
 
+from . import library_assets as library
 from .clip_composer import normalize_clip_to_portrait
 from .cost_tracker import Usage
 from .media import ffprobe
@@ -93,6 +94,9 @@ def _scan_video_dir(directory: Path) -> list[Path]:
 
 def list_hook_clips(emotion: HookEmotion = "auto") -> list[Path]:
     """Return emotion-matched clips first; fall back to root and any emotion clips."""
+    store = library.get_store()
+    if store is not None:
+        return [_cached_hook(store, key) for key in _matched_keys(store, emotion)]
     root = paths.resource_directory("ugc_hooks")
     if emotion in EMOTION_TAGS:
         matched = _scan_video_dir(root / emotion)
@@ -108,8 +112,45 @@ def list_hook_clips(emotion: HookEmotion = "auto") -> list[Path]:
     return all_tagged
 
 
+def _hook_groups(store) -> dict[str, list[str]]:
+    groups = {tag: [] for tag in (*EMOTION_TAGS, "general")}
+    for key in sorted(store.keys("library/hooks/")):
+        parts = key.removeprefix("library/hooks/").split("/")
+        if not parts[-1].startswith(".") and Path(parts[-1]).suffix.lower() in _VIDEO_EXTS:
+            if len(parts) == 1:
+                groups["general"].append(key)
+            elif len(parts) == 2 and parts[0] in EMOTION_TAGS:
+                groups[parts[0]].append(key)
+    return groups
+
+
+def _matched_keys(store, emotion: HookEmotion) -> list[str]:
+    groups = _hook_groups(store)
+    return groups.get(emotion) or groups["general"] or [
+        key for tag in EMOTION_TAGS for key in groups[tag]
+    ]
+
+
+def _cached_hook(store, key: str) -> Path:
+    return library.cached_file(store, key, MAX_HOOK_BYTES, validate=_validate_video_file)
+
+
+def select_hook_clip(emotion: HookEmotion, variant_index: int) -> Path | None:
+    """Fetch just the selected clip for rendering, even when the OSS library is large."""
+    store = library.get_store()
+    if store is not None:
+        keys = _matched_keys(store, emotion)
+        return _cached_hook(store, keys[(variant_index - 1) % len(keys)]) if keys else None
+    clips = list_hook_clips(emotion)
+    return clips[(variant_index - 1) % len(clips)] if clips else None
+
+
 def count_hook_clips() -> dict[str, int]:
     """Count reusable local clips per emotion bucket plus root general clips."""
+    store = library.get_store()
+    if store is not None:
+        counts = {tag: len(keys) for tag, keys in _hook_groups(store).items()}
+        return {**counts, "total": sum(counts.values())}
     root = paths.resource_directory("ugc_hooks")
     counts = {tag: len(_scan_video_dir(root / tag)) for tag in EMOTION_TAGS}
     counts["general"] = len(_scan_video_dir(root))
@@ -118,13 +159,15 @@ def count_hook_clips() -> dict[str, int]:
 
 
 def _validate_video_file(path: Path) -> None:
-    if not path.is_file() or path.stat().st_size == 0:
+    if path.is_symlink() or not path.is_file() or path.stat().st_size == 0:
         raise ValueError("Video clip is empty or missing.")
     if path.stat().st_size > MAX_HOOK_BYTES:
         raise ValueError("Hook clip must be at most 200 MiB.")
     data = ffprobe(
         "-protocol_whitelist",
         "file",
+        "-f",
+        "matroska" if path.suffix.lower() == ".mkv" else "mov",
         "-select_streams",
         "V:0",
         "-show_entries",
@@ -141,15 +184,23 @@ def save_hook_clip_from_path(
     """Validate and copy a clean hook video into the chosen emotion folder."""
     if emotion not in EMOTION_TAGS:
         raise ValueError("Unsupported emotion bucket.")
-    src = Path(source).resolve()
+    src = Path(source)
     if src.is_symlink() or not src.is_file():
         raise ValueError("Clean hook clip is unavailable.")
     _validate_video_file(src)
-    root = paths.resource_directory("ugc_hooks")
-    target_dir = root / emotion
-    target_dir.mkdir(parents=True, exist_ok=True)
     slug = _SAFE_SLUG.sub("_", (label or src.stem).strip()).strip("_")[:32] or "hook"
     suffix = src.suffix.lower() if src.suffix.lower() in _VIDEO_EXTS else ".mp4"
+    store = library.get_store()
+    if store is not None:
+        name = f"{slug}_{library.sha256_file(src)[:24]}{suffix}"
+        key = f"library/hooks/{emotion}/{name}"
+        library.put_new_or_same(store, key, src)
+        return library.cached_file(store, key, MAX_HOOK_BYTES, source=src)
+    root = paths.resource_directory("ugc_hooks")
+    target_dir = root / emotion
+    if target_dir.resolve() != target_dir:
+        raise ValueError("Invalid hook directory.")
+    target_dir.mkdir(parents=True, exist_ok=True)
     dest = target_dir / f"{slug}_{uuid4().hex[:6]}{suffix}"
     shutil.copy2(src, dest)
     return dest

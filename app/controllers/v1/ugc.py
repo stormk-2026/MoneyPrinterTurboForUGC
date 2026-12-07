@@ -8,19 +8,24 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Lock
 
-from fastapi import APIRouter, Depends, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
+from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel
 
 from app.controllers import base
 from app.models.ugc_schema import ActorID, Language, UGCTaskRequest, UGCTaskResult
+from app.services.ugc import library_templates
 from app.services.ugc.actors import (
     MAX_IMAGE_BYTES,
     list_actors,
     resolve_actor,
     save_task_portrait,
 )
+from app.services.ugc.output_store import MANIFEST, OutputExpired, signed_video
 from app.services.ugc.pipeline import UGCPipeline, validate_product_clip
+from app.services.ugc.rbac import AuthUser, authenticate_user, owner_configured
+from app.services.ugc.server_runtime import server_mode_enabled
 
 PREFIX = "/api/v1/ugc"
 router = APIRouter(
@@ -72,7 +77,26 @@ def _regular(path: Path) -> bool:
     return not path.is_symlink() and path.is_file() and path.resolve() == path
 
 
-@router.get("/actors")
+def _library_reader(credentials: HTTPBasicCredentials | None = Depends(HTTPBasic(auto_error=False))) -> AuthUser | None:
+    if not server_mode_enabled():
+        return None
+    if credentials and owner_configured():
+        principal = authenticate_user(credentials.username, credentials.password)
+        if principal:
+            return principal
+    raise HTTPException(401, "Studio login required.", headers={"WWW-Authenticate": "Basic"})
+
+
+def _library_writer(request: Request, user: AuthUser | None = Depends(_library_reader)) -> None:
+    if user is not None:
+        if user.role == "owner":
+            return
+    elif request.client and request.client.host in ("127.0.0.1", "::1"):
+        return
+    raise HTTPException(403, "The Studio owner manages shared templates.")
+
+
+@router.get("/actors", dependencies=[Depends(_library_reader)])
 def actors() -> list[ActorView]:
     """List reusable actors. Media files, notes and server paths stay private."""
     try:
@@ -85,11 +109,51 @@ def actors() -> list[ActorView]:
             display_name=actor.profile.display_name,
             language_tags=actor.profile.language_tags,
             default_voice=actor.profile.default_voice,
-            has_portrait=actor.portrait_image is not None,
-            has_reference_video=actor.reference_video is not None,
+            has_portrait=actor.profile.portrait_image is not None,
+            has_reference_video=actor.profile.reference_video is not None,
         )
         for actor in roster
     ]
+
+
+@router.get("/templates", dependencies=[Depends(_library_reader)])
+def templates() -> list[str]:
+    return library_templates.list_templates()
+
+
+@router.get("/templates/{filename}", dependencies=[Depends(_library_reader)])
+def template(filename: str) -> dict:
+    try:
+        return library_templates.load_template(filename)
+    except FileNotFoundError:
+        raise HTTPException(404, "Template not found.") from None
+    except ValueError:
+        raise HTTPException(400, "Invalid template.") from None
+
+
+@router.put("/templates/{filename}", dependencies=[Depends(_library_writer)])
+def store_template(filename: str, settings: dict) -> dict:
+    try:
+        name = library_templates.save_template(filename, json.dumps(settings).encode("utf-8"))
+    except ValueError:
+        raise HTTPException(400, "Invalid template name or settings.") from None
+    return {"filename": name}
+
+
+@router.delete("/templates/{filename}", dependencies=[Depends(_library_writer)])
+def remove_template(filename: str) -> dict:
+    try:
+        library_templates.delete_template(filename)
+    except ValueError:
+        raise HTTPException(400, "Invalid template name.") from None
+    return {"filename": filename}
+
+
+@router.post("/templates/{filename}/tasks", status_code=202, dependencies=[Depends(_library_reader)])
+def submit_with_template(filename: str, body: UGCTaskRequest) -> TaskView:
+    """Use saved defaults; explicit fields in the task take precedence."""
+    options = template(filename)
+    return submit(UGCTaskRequest.model_validate({**options, **body.model_dump(exclude_unset=True)}))
 
 
 @router.post("/uploads", status_code=201, response_model_exclude_none=True)
@@ -255,9 +319,22 @@ def status(task_id: str) -> TaskView:
 @router.get("/tasks/{task_id}/videos/{variant_index}", response_class=FileResponse)
 def download(task_id: str, variant_index: int):
     result = status(task_id)
-    if not any(v.variant_index == variant_index for v in result.variants):
+    if result.status != "completed" or not any(v.variant_index == variant_index for v in result.variants):
         raise HTTPException(404, "Variant unavailable.")
     path = _folder(task_id) / f"variant_{variant_index}.mp4"
+    if (path.parent / MANIFEST).exists():
+        if server_mode_enabled() and not base.config.app.get("api_key"):
+            raise HTTPException(403, "Hosted downloads require an API key.")
+        try:
+            url = signed_video(path.parent, variant_index)
+        except OutputExpired:
+            raise HTTPException(410, "Variant expired.") from None
+        except FileNotFoundError:
+            raise HTTPException(404, "Variant unavailable.") from None
+        except (OSError, RuntimeError, ValueError):
+            raise HTTPException(503, "Private media unavailable.") from None
+        if url:
+            return RedirectResponse(url, status_code=307, headers={"Cache-Control": "private, no-store"})
     if not _regular(path):
         raise HTTPException(404, "Variant unavailable.")
     return FileResponse(path, media_type="video/mp4", filename=path.name)

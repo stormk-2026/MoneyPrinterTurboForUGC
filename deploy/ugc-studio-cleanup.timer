@@ -1,0 +1,10 @@
+[Unit]
+Description=Check expired UGC task videos every ten minutes
+
+[Timer]
+OnCalendar=*:0/10
+AccuracySec=10s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

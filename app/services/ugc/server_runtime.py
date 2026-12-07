@@ -7,11 +7,14 @@ import logging
 import os
 import re
 import shutil
+import sys
 import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Literal
+
+from .output_store import MANIFEST, purge_if_expired
 
 log = logging.getLogger(__name__)
 
@@ -140,13 +143,15 @@ def prune_expired_tasks(
     *,
     ttl_hours: float | None = None,
     keep_task_id: str = "",
+    include_oss: bool = False,
 ) -> int:
     """Remove old generated task folders to protect limited server disk space."""
     effective_ttl = task_ttl_hours() if ttl_hours is None else max(0.0, ttl_hours)
-    if effective_ttl <= 0 or not tasks_root.is_dir():
+    if (effective_ttl <= 0 and not include_oss) or not tasks_root.is_dir():
         return 0
     cutoff = time.time() - effective_ttl * 3600.0
     removed = 0
+    failures = 0
     with _lock:
         protected = set(_active_task_ids)
     if keep_task_id:
@@ -160,9 +165,39 @@ def prune_expired_tasks(
         ):
             continue
         try:
-            if entry.stat().st_mtime < cutoff:
-                shutil.rmtree(entry)
-                removed += 1
-        except OSError as exc:
-            log.warning("Failed to prune expired UGC task %s: %s", entry.name, exc)
+            if (entry / MANIFEST).exists():
+                if not include_oss or not purge_if_expired(entry):
+                    continue
+            else:
+                if effective_ttl <= 0 or entry.stat().st_mtime >= cutoff:
+                    continue
+                if sys.platform.startswith("linux") and (entry / "tmp" / ".claimed").exists():
+                    # The timer runs in a separate process. A live render holds
+                    # this advisory lock, including time spent waiting in queue.
+                    import fcntl
+                    try:
+                        with (entry / "tmp" / ".claimed").open("rb") as claim:
+                            fcntl.flock(claim, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except (BlockingIOError, FileNotFoundError):
+                        continue
+            shutil.rmtree(entry)
+            removed += 1
+        except FileNotFoundError:
+            continue
+        except (OSError, RuntimeError, ValueError) as exc:
+            failures += 1
+            log.warning("Failed to prune UGC task %s (%s)", entry.name, type(exc).__name__)
+    if failures and include_oss:
+        raise RuntimeError(f"Cleanup will retry {failures} task(s).")
     return removed
+
+
+def main() -> None:
+    from app import paths
+
+    count = prune_expired_tasks(paths.storage_root() / "ugc_tasks", include_oss=True)
+    print(f"Expired task folders removed: {count}")
+
+
+if __name__ == "__main__":
+    main()

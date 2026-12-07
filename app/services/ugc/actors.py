@@ -15,6 +15,7 @@ from pydantic import TypeAdapter
 from app import paths
 from app.models.ugc_schema import ActorID, UGCActorProfile
 
+from . import library_assets as library
 from .media import ffprobe
 
 _ACTOR_ID = TypeAdapter(ActorID)
@@ -27,8 +28,29 @@ MAX_VIDEO_BYTES = 200 * 1024**2
 @dataclass(frozen=True)
 class ResolvedActor:
     profile: UGCActorProfile
-    portrait_image: Path | None
-    reference_video: Path | None
+    _portrait: Path | None
+    _reference: Path | None
+    _store: object | None = None
+
+    @property
+    def portrait_image(self) -> Path | None:
+        name = self.profile.portrait_image
+        if self._store is not None and name:
+            return library.cached_file(
+                self._store, f"library/actors/{self.profile.actor_id}/{name}", MAX_IMAGE_BYTES,
+                validate=lambda p: _image(p.parent, p.name),
+            )
+        return self._portrait
+
+    @property
+    def reference_video(self) -> Path | None:
+        name = self.profile.reference_video
+        if self._store is not None and name:
+            return library.cached_file(
+                self._store, f"library/actors/{self.profile.actor_id}/{name}", MAX_VIDEO_BYTES,
+                validate=lambda p: _video(p.parent, p.name),
+            )
+        return self._reference
 
 
 def _filename(name: str) -> str:
@@ -125,16 +147,44 @@ def _load(folder: Path) -> ResolvedActor:
         raise ValueError("Actor requires a portrait or a reference video.")
     return ResolvedActor(
         profile=profile,
-        portrait_image=_image(folder, profile.portrait_image)
+        _portrait=_image(folder, profile.portrait_image)
         if profile.portrait_image
         else None,
-        reference_video=_video(folder, profile.reference_video)
+        _reference=_video(folder, profile.reference_video)
         if profile.reference_video
         else None,
     )
 
 
+def _oss_actor(store, actor_id: str) -> ResolvedActor:
+    clean_id = _ACTOR_ID.validate_python(actor_id, strict=True)
+    key = f"library/actors/{clean_id}/actor.json"
+    metadata = library.cached_file(store, key, 64 * 1024)
+    profile = UGCActorProfile.model_validate_json(metadata.read_bytes())
+    if profile.actor_id != clean_id or not (profile.portrait_image or profile.reference_video):
+        raise ValueError("Invalid stored actor profile.")
+    for name, formats in ((profile.portrait_image, _IMAGES), (profile.reference_video, _VIDEOS)):
+        if name and Path(_filename(name)).suffix.lower() not in formats:
+            raise ValueError("Invalid stored actor media.")
+    return ResolvedActor(profile, None, None, store)
+
+
 def list_actors() -> list[ResolvedActor]:
+    store = library.get_store()
+    if store is not None:
+        entries = []
+        keys = set(store.keys("library/actors/"))
+        for key in sorted(keys):
+            parts = key.split("/")
+            if len(parts) == 4 and parts[-1] == "actor.json":
+                try:
+                    actor = _oss_actor(store, parts[2])
+                    names = (actor.profile.portrait_image, actor.profile.reference_video)
+                    if all(key.removesuffix("actor.json") + name in keys for name in names if name):
+                        entries.append(actor)
+                except (FileNotFoundError, ValueError):
+                    continue
+        return entries
     root = _directory(paths.resource_directory("ugc_actors"))
     actors = []
     for folder in sorted(root.iterdir(), key=lambda p: p.name):
@@ -153,6 +203,12 @@ def resolve_actor(actor_id: str | None, variant_index: int) -> ResolvedActor | N
         raise ValueError("Variant indexes start at 1.")
     if actor_id is not None:
         actor_id = _ACTOR_ID.validate_python(actor_id, strict=True)
+        store = library.get_store()
+        if store is not None:
+            try:
+                return _oss_actor(store, actor_id)
+            except FileNotFoundError:
+                raise ValueError("Selected actor is missing.") from None
         folder = _directory(paths.resource_directory("ugc_actors")) / actor_id
         try:
             return _load(folder)
@@ -222,7 +278,23 @@ def save_custom_actor(
         language_tags=["en"] if language_tags is None else language_tags,
         style_note=style_note,
     )
+    store = library.get_store()
+    if store is not None:
+        prefix = f"library/actors/{profile.actor_id}/"
+        with library.edit_lock(), tempfile.TemporaryDirectory(prefix="ugc_actor_") as staging:
+            if prefix + "actor.json" in store.keys(prefix):
+                raise ValueError("Actor ID already exists.")
+            folder = Path(staging).resolve() / profile.actor_id
+            actor = _save_new_actor(folder, profile, filename, data)
+            media = actor.portrait_image or actor.reference_video
+            library.put_new_or_same(store, prefix + media.name, media)
+            library.put_new_or_same(store, prefix + "actor.json", folder / "actor.json")
+        return ResolvedActor(profile, None, None, store)
     folder = _directory(paths.resource_directory("ugc_actors")) / profile.actor_id
+    return _save_new_actor(folder, profile, filename, data)
+
+
+def _save_new_actor(folder: Path, profile: UGCActorProfile, filename: str, data: bytes) -> ResolvedActor:
     try:
         folder.mkdir(mode=0o700)
     except FileExistsError:
@@ -257,11 +329,6 @@ def update_actor_profile(
 ) -> ResolvedActor:
     """Update mutable metadata (default voice / gender / display name) for an existing actor."""
     clean_id = _ACTOR_ID.validate_python(actor_id, strict=True)
-    root = _directory(paths.resource_directory("ugc_actors"))
-    folder = root / clean_id
-    if folder.is_symlink() or not folder.is_dir() or folder.resolve().parent != root.resolve():
-        raise ValueError("Selected actor is missing or invalid.")
-    existing = _load(folder)
     updates: dict[str, object] = {}
     if default_voice is not None:
         cleaned_voice = default_voice.strip()
@@ -272,6 +339,21 @@ def update_actor_profile(
         cleaned_name = display_name.strip()
         if cleaned_name:
             updates["display_name"] = cleaned_name
+    store = library.get_store()
+    if store is not None:
+        with library.edit_lock(), tempfile.TemporaryDirectory(prefix="ugc_profile_") as staging:
+            existing = _oss_actor(store, clean_id)
+            updated = UGCActorProfile.model_validate({**existing.profile.model_dump(), **updates})
+            staged = Path(staging) / "actor.json"
+            data = updated.model_dump_json(indent=2).encode("utf-8")
+            if len(data) > 64 * 1024:
+                raise ValueError("Actor metadata too large.")
+            staged.write_bytes(data)
+            store.put_file(f"library/actors/{clean_id}/actor.json", staged)
+        return ResolvedActor(updated, None, None, store)
+    root = _directory(paths.resource_directory("ugc_actors"))
+    folder = root / clean_id
+    existing = _load(folder)
     updated_profile = UGCActorProfile.model_validate(
         {**existing.profile.model_dump(), **updates}
     )
@@ -293,6 +375,10 @@ def update_actor_profile(
 def delete_actor(actor_id: str) -> bool:
     """Safely remove one actor directory from ugc_actors."""
     clean_id = _ACTOR_ID.validate_python(actor_id, strict=True)
+    store = library.get_store()
+    if store is not None:
+        with library.edit_lock():
+            return _delete_oss_actor(store, clean_id)
     root = _directory(paths.resource_directory("ugc_actors"))
     folder = root / clean_id
     if not folder.exists():
@@ -303,8 +389,22 @@ def delete_actor(actor_id: str) -> bool:
     return True
 
 
+def _delete_oss_actor(store, actor_id: str) -> bool:
+    prefix = f"library/actors/{actor_id}/"
+    keys = list(store.keys(prefix))
+    # Unpublish the catalog entry first; retrying also clears any remaining media.
+    for key in sorted(keys, key=lambda k: k != prefix + "actor.json"):
+        store.delete(key)
+    return bool(keys)
+
+
 def clear_actors() -> int:
     """Remove all actor subdirectories under ugc_actors while keeping README.txt."""
+    store = library.get_store()
+    if store is not None:
+        with library.edit_lock():
+            ids = {key.split("/")[2] for key in store.keys("library/actors/") if len(key.split("/")) == 4}
+            return sum(_delete_oss_actor(store, _ACTOR_ID.validate_python(i, strict=True)) for i in ids)
     root = _directory(paths.resource_directory("ugc_actors"))
     removed = 0
     for folder in sorted(root.iterdir(), key=lambda p: p.name):

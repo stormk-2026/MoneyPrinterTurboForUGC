@@ -1,0 +1,26 @@
+# Include inside the HTTPS server for UGC_OSS_DOWNLOAD_ORIGIN.
+# Replace __BUCKET__ with the private Hangzhou bucket name before installation.
+location ~ "^/_ugc-media/outputs/[a-f0-9]{32}/variant_[1-5]\.mp4$" {
+    access_log off;
+    error_log /dev/null crit;
+    limit_except GET { deny all; }
+    if ($args !~* "(^|&)x-oss-signature=[a-f0-9]+(&|$)") { return 403; }
+    rewrite ^/_ugc-media(/outputs/.*)$ $1 break;
+    proxy_pass https://__BUCKET__.oss-cn-hangzhou-internal.aliyuncs.com;
+    proxy_ssl_server_name on;
+    proxy_ssl_verify on;
+    proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+    proxy_set_header Host __BUCKET__.oss-cn-hangzhou-internal.aliyuncs.com;
+    proxy_pass_request_headers off;
+    proxy_set_header Range $http_range;
+    proxy_set_header If-Range $http_if_range;
+    proxy_buffering off;
+    proxy_hide_header Cache-Control;
+    add_header Cache-Control "private, no-store" always;
+    add_header Referrer-Policy "no-referrer" always;
+}
+
+location /_ugc-media/ {
+    access_log off;
+    return 404;
+}

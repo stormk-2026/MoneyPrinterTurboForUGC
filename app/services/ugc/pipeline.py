@@ -6,6 +6,7 @@ import logging
 import re
 import shutil
 import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from uuid import uuid4
@@ -20,6 +21,8 @@ from .dedup import generate_dedup_recipes
 from .hook_library import infer_emotion
 from .hook_provider import get_hook_provider
 from .media import ffprobe, verify_output
+from .object_store import get_store
+from .output_store import publish
 from .script_gen import generate_script
 from .server_runtime import (
     prune_expired_tasks,
@@ -73,12 +76,18 @@ class UGCPipeline:
             raise ValueError("Task was not reserved or has already run.")
         # An exclusive claim prevents a repeated submission from deleting another
         # worker's workspace. It is removed along with tmp on normal completion.
+        if server_mode_enabled():
+            with (tmp / ".claimed").open("xb") as claim:
+                if sys.platform.startswith("linux"):
+                    import fcntl
+                    fcntl.flock(claim, fcntl.LOCK_EX)
+                if task_ttl_hours() > 0:
+                    prune_expired_tasks(self.root, keep_task_id=folder.name)
+                with render_slot(folder.name):
+                    return self._execute(request, folder, tmp, ledger, on_progress)
         (tmp / ".claimed").touch(exist_ok=False)
         if task_ttl_hours() > 0:
             prune_expired_tasks(self.root, keep_task_id=folder.name)
-        if server_mode_enabled():
-            with render_slot(folder.name):
-                return self._execute(request, folder, tmp, ledger, on_progress)
         return self._execute(request, folder, tmp, ledger, on_progress)
 
     def _execute(
@@ -315,7 +324,7 @@ class UGCPipeline:
                     clean_hook_saved: str | None = None
                     if (
                         not request.dry_run
-                        and request.hook_mode in ("ai_talking_actor", "external_i2v")
+                        and (get_store() is not None or request.hook_mode in ("ai_talking_actor", "external_i2v"))
                         and not provider.talking_actor_fallback
                         and hook.is_file()
                     ):
@@ -338,6 +347,7 @@ class UGCPipeline:
                         native_audio_used=native_used,
                     )
                 )
+            publish(folder, result.variants)
             result.status = "completed"
         except Exception as exc:
             result.status = "failed"
