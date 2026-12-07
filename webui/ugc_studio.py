@@ -58,7 +58,6 @@ from app.services.ugc.rbac import (
     list_visible_users,
     list_visible_workspaces,
     owner_configured,
-    owner_username,
     refresh_auth_user,
     rename_workspace,
     update_user,
@@ -981,7 +980,7 @@ def _workspace_picker(user: AuthUser) -> None:
 
 def _service_error(action: str, error: Exception) -> None:
     if server_mode_enabled() and not _can_manage_api_keys():
-        st.error(f"{action}失败，请联系工作台所有者检查服务配置。")
+        st.error(f"{action}失败，请稍后重试或联系平台技术支持。")
     else:
         st.error(f"{action}失败：{error}")
 
@@ -1392,7 +1391,7 @@ def _rbac_management_panel(auth_user: AuthUser) -> None:
                     f"👤 **{u['display_name']}** (`{u['username']}` · {role_cn[u['role']]}{state_tag}) · {ws_str}"
                 )
         else:
-            st.caption("暂无下级账号，可在下方添加。")
+            st.caption("暂无团队成员账号，可在下方添加。")
 
         st.markdown("**新增人员**")
         with st.form("rbac_create_user_form", clear_on_submit=True, border=False):
@@ -1570,7 +1569,7 @@ def _sidebar() -> dict:
             if auth_user.role in ("owner", "admin"):
                 panel_title = (
                     "人员与工作组管理（所有者）"
-                    if auth_user.role == "owner" else "我的工作组与团队成员"
+                    if auth_user.role == "owner" else "人员与工作组管理"
                 )
                 with st.expander(panel_title, icon=":material/groups:"):
                     _rbac_management_panel(auth_user)
@@ -1580,7 +1579,7 @@ def _sidebar() -> dict:
                 with _library_status("母片库"):
                     counts = count_hook_clips()
                     st.caption(
-                        f"共享情绪母片：共 {counts['total']} 条（共享素材由所有者维护）。"
+                        f"共享情绪母片：共 {counts['total']} 条（平台预置素材库）。"
                     )
                 return actors
         elif not _local_tools():
@@ -2565,16 +2564,15 @@ def _render_server_login_gate() -> bool:
                     "<span class='ugc-byline'>by <span>stormg</span></span>",
                     width="content",
                 )
-            st.caption("团队工作台 · 支持所有者 / 管理员 / 团队成员三级权限登录。")
             if not owner_configured():
                 st.error(
-                    "服务端已开启 UGC_SERVER_MODE，但尚未配置 UGC_OWNER_PASSWORD，已拒绝开放访问。"
+                    "服务端登录尚未配置完成，请联系系统管理员。"
                 )
                 return False
             with st.form("server_login_form", border=False):
                 uname = st.text_input(
                     "登录账号",
-                    placeholder=f"所有者默认 {owner_username()}，或输入管理员分配的账号",
+                    placeholder="输入登录账号",
                     key="server_login_username",
                 )
                 pwd = st.text_input(

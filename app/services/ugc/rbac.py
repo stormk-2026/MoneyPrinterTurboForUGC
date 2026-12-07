@@ -401,7 +401,7 @@ def create_user(
     clean_user = _normalize_username(username)
     clean_display = " ".join(display_name.split()).strip()[:60] or clean_user
     if clean_user == owner_username():
-        raise ValueError("不能与所有者账号重名。")
+        raise ValueError("该账号名不可用，请更换其他账号名。")
 
     pw_hash = _hash_password(password.strip())
     with _store_lock:
@@ -473,7 +473,7 @@ def update_user(
 ) -> dict:
     clean_target = target_username.strip().lower()
     if clean_target == owner_username():
-        raise PermissionError("所有者账号由服务器环境变量控制，不可在此修改。")
+        raise PermissionError("无权修改该账号。")
 
     with _store_lock:
         store = _load_store_unlocked()
@@ -508,7 +508,7 @@ def update_user(
 def delete_user(actor: AuthUser, target_username: str) -> bool:
     clean_target = target_username.strip().lower()
     if clean_target == owner_username():
-        raise PermissionError("不能删除所有者账号。")
+        raise PermissionError("无权删除该账号。")
 
     with _store_lock:
         store = _load_store_unlocked()

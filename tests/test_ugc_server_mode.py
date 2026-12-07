@@ -251,6 +251,10 @@ def test_webui_three_tier_rbac_and_live_revocation(tmp_path, monkeypatch):
 
     page = AppTest.from_file(PAGE, default_timeout=30).run()
     assert all(b.key != "generate" for b in page.button)
+    # Login page stays minimal and never exposes owner / 3-tier hierarchy text.
+    assert all("所有者" not in c.value and "三级权限" not in c.value for c in page.caption)
+    assert "所有者" not in (page.text_input(key="server_login_username").proto.placeholder or "")
+    assert "stormg" not in (page.text_input(key="server_login_username").proto.placeholder or "")
 
     # Owner login -> mode chooser -> Pro mode sees API key settings + full RBAC panel.
     page.text_input(key="server_login_username").set_value("stormg")
@@ -278,6 +282,8 @@ def test_webui_three_tier_rbac_and_live_revocation(tmp_path, monkeypatch):
     assert any(b.key == "rbac_create_ws_btn" for b in page.sidebar.button)
     assert all(s.key != "service" for s in page.sidebar.selectbox)
     assert all(b.key != "export_team_token" for b in page.sidebar.button)
+    # Admin UI never hints that an owner role sits above admin.
+    assert all("所有者" not in c.value for c in page.sidebar.caption)
 
     # Member (alice) login -> Beginner Mode hides sidebar completely; Pro mode still hides admin/API!
     page.button(key="server_logout").click().run()
