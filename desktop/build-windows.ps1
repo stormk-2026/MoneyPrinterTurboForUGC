@@ -47,7 +47,7 @@ foreach ($file in 'ffmpeg.exe', 'ffprobe.exe') {
 }
 
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-$crt = & $vswhere -latest -products '*' -find 'VC\Redist\MSVC\**\x64\Microsoft.VC143.CRT\msvcp140.dll' |
+$crt = & $vswhere -latest -products '*' -find 'VC\Redist\MSVC\**\x64\Microsoft.VC14*.CRT\msvcp140.dll' |
     Where-Object { $_ -notmatch '\\onecore\\' } | Select-Object -First 1
 if (-not $crt) {
     throw 'Visual Studio x64 redistributable runtime was not found.'

@@ -1,0 +1,109 @@
+name: Build Windows Desktop (UGC Studio)
+
+on:
+  workflow_dispatch:
+    inputs:
+      xyq_cli_version:
+        description: "Pippit CLI (pippit-tool-cli) release version"
+        required: false
+        default: "1.0.58"
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-x64:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Setup Rust stable (MSVC x64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            storage/desktop/windows-x64/target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('desktop/src-tauri/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Download Windows x64 FFmpeg, FFprobe, and pippit-tool-cli
+        shell: pwsh
+        env:
+          XYQ_VERSION: ${{ inputs.xyq_cli_version || '1.0.58' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'media-tools'
+          $bin = Join-Path $root 'bin'
+          New-Item -ItemType Directory -Force $bin | Out-Null
+
+          # 1. Static Windows x64 FFmpeg + FFprobe (BtbN GPL build)
+          $ffZip = Join-Path $env:RUNNER_TEMP 'ffmpeg.zip'
+          $ffExtract = Join-Path $env:RUNNER_TEMP 'ffmpeg-extract'
+          curl.exe -fsSL --retry 3 -o $ffZip 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip'
+          Expand-Archive -Path $ffZip -DestinationPath $ffExtract -Force
+          foreach ($exe in 'ffmpeg.exe', 'ffprobe.exe') {
+            $found = Get-ChildItem -Path $ffExtract -Recurse -Filter $exe -File | Select-Object -First 1
+            if (-not $found) { throw "Missing $exe in FFmpeg archive" }
+            Copy-Item -LiteralPath $found.FullName -Destination (Join-Path $bin $exe) -Force
+          }
+          $lic = Get-ChildItem -Path $ffExtract -Recurse -Filter 'LICENSE.txt' -File | Select-Object -First 1
+          if ($lic) {
+            Copy-Item -LiteralPath $lic.FullName -Destination (Join-Path $root 'LICENSE') -Force
+          }
+
+          # 2. Standalone Windows x64 pippit-tool-cli.exe (Xiaoyunque CLI)
+          $xyqZip = Join-Path $env:RUNNER_TEMP 'xyq-cli.zip'
+          $xyqExtract = Join-Path $env:RUNNER_TEMP 'xyq-extract'
+          $xyqUrl = "https://github.com/Pippit-dev/cli/releases/download/v$env:XYQ_VERSION/pippit-tool-cli-$env:XYQ_VERSION-windows-amd64.zip"
+          curl.exe -fsSL --retry 3 -o $xyqZip $xyqUrl
+          Expand-Archive -Path $xyqZip -DestinationPath $xyqExtract -Force
+          $xyqExe = Get-ChildItem -Path $xyqExtract -Recurse -Filter 'pippit-tool-cli.exe' -File | Select-Object -First 1
+          if (-not $xyqExe) { throw "Missing pippit-tool-cli.exe in Pippit CLI archive" }
+          Copy-Item -LiteralPath $xyqExe.FullName -Destination (Join-Path $bin 'pippit-tool-cli.exe') -Force
+
+          Get-ChildItem $bin | Format-Table Name, Length
+          "MEDIA_TOOLS_BIN=$bin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Build UGC Studio Windows x64 portable bundle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $outRoot = Join-Path $PWD 'dist-win'
+          powershell -NoProfile -ExecutionPolicy Bypass -File desktop/build-windows.ps1 `
+            -MediaToolsDirectory $env:MEDIA_TOOLS_BIN `
+            -OutputRoot $outRoot
+
+          $zip = Get-ChildItem -Path $outRoot -Recurse -Filter 'UGC-Studio-windows-x64.zip' -File | Select-Object -First 1
+          if (-not $zip) { throw 'UGC-Studio-windows-x64.zip was not produced.' }
+          $bundleDir = Join-Path $zip.DirectoryName 'UGC Studio'
+          foreach ($req in 'UGC Studio.exe', 'backend.py', 'python\python.exe', 'tools\ffmpeg.exe', 'tools\ffprobe.exe', 'tools\pippit-tool-cli.exe') {
+            if (-not (Test-Path -LiteralPath (Join-Path $bundleDir $req) -PathType Leaf)) {
+              throw "Missing required bundle file: $req"
+            }
+          }
+          Write-Host "Built ZIP: $($zip.FullName) ($([math]::Round($zip.Length / 1MB, 1)) MB)"
+          "WIN_ZIP_PATH=$($zip.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Upload Windows portable ZIP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: UGC-Studio-windows-x64
+          path: ${{ env.WIN_ZIP_PATH }}
+          retention-days: 14
+          if-no-files-found: error
