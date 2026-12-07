@@ -166,6 +166,7 @@ class BaseHookProvider(ABC):
         spoken_text: str = "",
         use_native_audio: bool = False,
         hook_emotion: HookEmotion = "auto",
+        target_duration_sec: int | None = None,
     ):
         self.settings = settings
         self.usage = usage
@@ -175,6 +176,7 @@ class BaseHookProvider(ABC):
         self.spoken_text = spoken_text
         self.use_native_audio = use_native_audio
         self.hook_emotion = hook_emotion
+        self.target_duration_sec = target_duration_sec
         self.talking_actor_fallback = False
         self.native_audio_path: Path | None = None
 
@@ -298,6 +300,7 @@ class TalkingActorHookProvider(AIImageHandheldHookProvider):
             usage=self.usage,
             spoken_text=self.spoken_text,
             use_native_audio=native_mode,
+            target_duration_sec=self.target_duration_sec,
         )
         target_sec = duration_sec
         if native_mode:
@@ -358,6 +361,7 @@ def get_hook_provider(
     spoken_text: str = "",
     use_native_audio: bool = False,
     hook_emotion: HookEmotion = "auto",
+    target_duration_sec: int | None = None,
 ) -> BaseHookProvider:
     return {
         "ai_image_handheld": AIImageHandheldHookProvider,
@@ -373,4 +377,5 @@ def get_hook_provider(
         spoken_text=spoken_text,
         use_native_audio=use_native_audio,
         hook_emotion=hook_emotion,
+        target_duration_sec=target_duration_sec,
     )

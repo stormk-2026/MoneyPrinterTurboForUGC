@@ -18,14 +18,12 @@ from app.services.ugc.actors import (
     list_actors,
     save_custom_actor,
     save_task_portrait,
+    update_actor_profile,
 )
 from app.services.ugc.agent_planner import (
     AgentPlan,
-    delete_product_profile,
-    list_product_profiles,
     plan_to_request_options,
     plan_ugc_from_chat,
-    save_product_profile,
 )
 from app.services.ugc.cost_tracker import STAGES
 from app.services.ugc.hook_library import (
@@ -87,8 +85,9 @@ from app.services.ugc.tts_align import (
     EDGE_VOICE_PRESETS,
     FISH_VOICE_PRESETS,
     OPENAI_VOICE_PRESETS,
-    VOLCENGINE_VOICE_PRESETS,
+    VOLCENGINE_V3_VOICE_PRESETS,
     preview_voice,
+    volcengine_voice_presets_for_model,
 )
 
 _LANGUAGES = {
@@ -105,7 +104,7 @@ _HOOKS = {
     "external_i2v": "外部图生视频",
 }
 _LAYOUTS = {
-    "hook_then_demo": "经典 3+12",
+    "hook_then_demo": "经典分段（N+M）",
     "split_screen": "上下分屏",
     "pip_reaction": "画中画",
 }
@@ -353,7 +352,7 @@ def _model_settings() -> None:
             options["keep_native_audio"] = st.checkbox(
                 "前段保留小云雀原生人声（豆包锁音色 + 100% 对口型）",
                 cfg.keep_native_audio,
-                help="仅在「经典 3+12」生效：把配音传给小云雀作音色参考，保留小云雀原声并自动对齐前后响度，兼顾口型同步与前后音色一致。",
+                help="仅在「经典分段（N+M）」生效：把配音传给小云雀作音色参考，保留小云雀原声并自动对齐前后响度，兼顾口型同步与前后音色一致。",
                 key=f"{key_prefix}_native",
             )
             default_timeout = (
@@ -493,10 +492,12 @@ def _model_settings() -> None:
                 ).strip()
             elif section == "tts":
                 if provider_mode == "volcengine":
-                    volc_keys = list(VOLCENGINE_VOICE_PRESETS) + ["__custom__"]
+                    volc_presets = volcengine_voice_presets_for_model(options["model"])
+                    is_v3 = not options["model"] or "3.0" in options["model"]
+                    volc_keys = list(volc_presets) + ["__custom__"]
                     volc_idx = (
                         volc_keys.index(cfg.voice)
-                        if cfg.voice in VOLCENGINE_VOICE_PRESETS
+                        if cfg.voice in volc_presets
                         else (
                             len(volc_keys) - 1
                             if cfg.voice and cfg.voice not in OPENAI_VOICE_PRESETS
@@ -504,26 +505,30 @@ def _model_settings() -> None:
                         )
                     )
                     picked = st.selectbox(
-                        "豆包 2.0 美式音色预设",
+                        "豆包 3.0 美式音色预设" if is_v3 else "豆包 2.0 美式音色预设",
                         volc_keys,
                         index=volc_idx,
                         format_func=lambda k: (
                             "自定义 Speaker ID（下方填写）"
                             if k == "__custom__"
-                            else VOLCENGINE_VOICE_PRESETS[k]
+                            else volc_presets[k]
                         ),
-                        key=f"{key_prefix}_volc_voice",
+                        key=f"{key_prefix}_volc_voice_{'v3' if is_v3 else 'v2'}",
                     )
                     custom_spk = st.text_input(
                         "自定义音色 ID（选填，可在豆包「音色库」复制）",
                         ""
                         if (
-                            cfg.voice in VOLCENGINE_VOICE_PRESETS
+                            cfg.voice in volc_presets
                             or cfg.voice in OPENAI_VOICE_PRESETS
                         )
                         else cfg.voice,
-                        placeholder="留空使用上方预设音色（2.0 模型需配 _uranus_bigtts 音色）",
-                        key=f"{key_prefix}_volc_custom",
+                        placeholder=(
+                            "留空使用上方预设音色（3.0 模型配 _v3_uranus_bigtts 音色）"
+                            if is_v3
+                            else "留空使用上方预设音色（2.0 模型需配 _uranus_bigtts 音色）"
+                        ),
+                        key=f"{key_prefix}_volc_custom_{'v3' if is_v3 else 'v2'}",
                     ).strip()
                     options["voice"] = (
                         custom_spk
@@ -681,7 +686,25 @@ def _model_settings() -> None:
             st.audio(preview_data[0], format="audio/mp3")
 
 
+_GENDER_LABELS = {
+    "female": "女",
+    "male": "男",
+    "neutral": "未指定",
+}
+
+
+def _load_actors_cached() -> dict:
+    if "actors" not in st.session_state:
+        try:
+            st.session_state["actors"] = {a.profile.actor_id: a for a in list_actors()}
+        except (OSError, ValueError):
+            return {}
+    return st.session_state["actors"]
+
+
 def _actor_library(actors) -> None:
+    if notice := st.session_state.pop("actor_edit_notice", ""):
+        st.success(notice)
     if actors:
         # Browse a single asset at a time to avoid loading the whole video library.
         chosen = st.selectbox(
@@ -696,7 +719,95 @@ def _actor_library(actors) -> None:
                 st.image(str(preview), width=180)
             else:
                 st.video(str(preview), width=180, muted=True)
-        st.text(actor.profile.default_voice or "按语言自动选音色")
+        st.text(actor.profile.default_voice or "按全局默认音色（未单独绑定）")
+        with st.container(border=True):
+            st.caption("绑定该演员专属音色（演员轮换时将自动匹配此音色）")
+            gender_keys = list(_GENDER_LABELS)
+            cur_gender = (
+                actor.profile.gender if actor.profile.gender in gender_keys else "neutral"
+            )
+            edit_gender = st.selectbox(
+                "性别标签",
+                gender_keys,
+                index=gender_keys.index(cur_gender),
+                format_func=_GENDER_LABELS.get,
+                key=f"edit_actor_gender_{chosen}",
+            )
+            voice_input_key = f"edit_actor_voice_{chosen}"
+            preset_key = f"edit_actor_preset_{chosen}"
+            st.session_state.setdefault(voice_input_key, actor.profile.default_voice or "")
+            preset_options = ["__custom__"] + list(VOLCENGINE_V3_VOICE_PRESETS)
+            default_preset = (
+                actor.profile.default_voice
+                if actor.profile.default_voice in VOLCENGINE_V3_VOICE_PRESETS
+                else "__custom__"
+            )
+            st.session_state.setdefault(preset_key, default_preset)
+
+            def _sync_actor_preset(p_key=preset_key, v_key=voice_input_key) -> None:
+                val = st.session_state.get(p_key, "__custom__")
+                if val != "__custom__":
+                    st.session_state[v_key] = val
+
+            st.selectbox(
+                "豆包 3.0 音色快选",
+                preset_options,
+                format_func=lambda k: (
+                    "自定义 / 下方手动输入"
+                    if k == "__custom__"
+                    else VOLCENGINE_V3_VOICE_PRESETS[k]
+                ),
+                key=preset_key,
+                on_change=_sync_actor_preset,
+            )
+            edit_voice = st.text_input(
+                "专属音色 ID（豆包 3.0 / 2.0 / Edge）",
+                placeholder="例如：multi_female_dacey_v3_uranus_bigtts（留空则按性别自动轮换）",
+                key=voice_input_key,
+            )
+            v1, v2 = st.columns(2)
+            if v1.button(
+                "保存音色",
+                key="save_actor_voice",
+                width="stretch",
+                icon=":material/save:",
+            ):
+                try:
+                    update_actor_profile(
+                        chosen,
+                        default_voice=edit_voice,
+                        gender=edit_gender,  # type: ignore[arg-type]
+                    )
+                except (OSError, ValueError) as exc:
+                    st.error(f"保存音色失败：{exc}")
+                else:
+                    st.session_state.pop("actors", None)
+                    st.session_state["actor_edit_notice"] = (
+                        f"已更新「{actor.profile.display_name}」的音色设置。"
+                    )
+                    st.rerun()
+            if v2.button(
+                "试听 3 秒",
+                key="preview_actor_voice",
+                width="stretch",
+                icon=":material/volume_up:",
+            ):
+                try:
+                    effective = load_settings().tts
+                    target_voice = edit_voice.strip() or actor.profile.default_voice or None
+                    with st.spinner("正在合成试听音频…"):
+                        audio_bytes = preview_voice(
+                            effective, "en", voice_name=target_voice
+                        )
+                    st.session_state["actor_voice_preview"] = (
+                        audio_bytes,
+                        f"{actor.profile.display_name} · {target_voice or effective.voice or 'default'}",
+                    )
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                    st.error(f"试听失败：{exc}")
+            if actor_preview := st.session_state.get("actor_voice_preview"):
+                st.caption(f"试听：{actor_preview[1]}")
+                st.audio(actor_preview[0], format="audio/mp3")
         a1, a2 = st.columns(2)
         if a1.button(
             "删除当前演员",
@@ -742,8 +853,17 @@ def _actor_library(actors) -> None:
     st.caption("只使用本人或已获授权的素材。入库文件将保存在本机供后续任务复用。")
     with st.form("new_actor", clear_on_submit=True, border=False):
         name = st.text_input("演员名", key="actor_name", max_chars=80)
+        gender = st.selectbox(
+            "性别标签",
+            list(_GENDER_LABELS),
+            index=2,
+            format_func=_GENDER_LABELS.get,
+            key="actor_gender",
+        )
         voice = st.text_input(
-            "默认音色（选填）", placeholder="en-US-AriaNeural", key="actor_voice"
+            "默认音色（选填）",
+            placeholder="例如：multi_female_dacey_v3_uranus_bigtts",
+            key="actor_voice",
         )
         media = st.file_uploader(
             "正面照片或 3–8 秒视频",
@@ -762,7 +882,7 @@ def _actor_library(actors) -> None:
                 media.name,
                 media.getvalue(),
                 default_voice=voice.strip() or None,
-                gender="neutral",
+                gender=gender,
             )
         except (OSError, ValueError, subprocess.SubprocessError):
             st.error("未能入库。请检查素材格式、文件名、大小和写入权限。")
@@ -1354,10 +1474,7 @@ def _sidebar() -> dict:
             else:
                 st.session_state["ugc_active_workspace"] = ""
             if st.button("退出登录", key="server_logout", width="stretch", icon=":material/logout:"):
-                st.session_state.pop("ugc_auth_user", None)
-                st.session_state.pop("ugc_active_workspace", None)
-                st.session_state.pop("ugc_last", None)
-                st.rerun()
+                _logout_current_user()
             if auth_user.role == "member":
                 with st.expander("浏览可用演员形象", icon=":material/person:"):
                     _actor_library_readonly(actors)
@@ -1551,18 +1668,31 @@ def _results(result: UGCTaskResult, dry_run: bool = False) -> None:
                 elif v.native_audio_requested:
                     native_note = "  \n前段音频：模型无音轨，已回退外挂配音"
                 sub_note = ""
+                actor_note = ""
+                res_note = ""
                 variants_report = report.get("variants") or []
                 if len(variants_report) >= v.variant_index:
-                    sub_preset = variants_report[v.variant_index - 1].get(
-                        "subtitle_preset"
-                    )
+                    v_rep = variants_report[v.variant_index - 1]
+                    sub_preset = v_rep.get("subtitle_preset")
                     if sub_preset in SUBTITLE_PRESET_LABELS:
                         sub_note = f"  \n字幕风格：{SUBTITLE_PRESET_LABELS[sub_preset]}"
+                    actor_name = v_rep.get("actor_name")
+                    voice_name = v_rep.get("voice_name")
+                    if actor_name:
+                        actor_note = f"  \n演员：{actor_name}"
+                        if voice_name:
+                            actor_note += f"（{voice_name}）"
+                    elif voice_name:
+                        actor_note = f"  \n音色：{voice_name}"
+                    if ta_res := v_rep.get("talking_actor_resolution"):
+                        ta_dur = v_rep.get("talking_actor_duration_sec")
+                        dur_suffix = f" · {ta_dur} 秒开口" if ta_dur else ""
+                        res_note = f"  \n对口型：{ta_res}{dur_suffix}"
                 st.caption(
                     f"片长 {v.total_duration_sec:.2f} 秒  \n"
                     f"耗时 {sum(v.stage_timings_sec.values()):.1f} 秒  \n"
                     f"MD5 `{v.file_md5[:8]}`  \n"
-                    f"预估 USD {v.cost_usd_est:.5f}{native_note}{sub_note}"
+                    f"预估 USD {v.cost_usd_est:.5f}{actor_note}{res_note}{native_note}{sub_note}"
                 )
                 st.download_button(
                     "下载 MP4",
@@ -1855,6 +1985,37 @@ def _subtitle_controls() -> SubtitleStyle:
         )
 
 
+def _logout_current_user() -> None:
+    for key in (
+        "ugc_auth_user",
+        "ugc_active_workspace",
+        "ugc_last",
+        "ui_mode",
+        "agent_chat",
+        "agent_plan",
+    ):
+        st.session_state.pop(key, None)
+    st.rerun()
+
+
+def _emit_desktop_ready() -> None:
+    if os.getenv("MPT_DESKTOP") == "1":
+        # Tell desktop/ui/startup.js to dismiss the splash overlay once rendered.
+        st.html('<style id="mpt-desktop-ready"></style>')
+
+
+def _hide_sidebar_css() -> None:
+    st.html(
+        """<style>
+        section[data-testid="stSidebar"],
+        [data-testid="stSidebarCollapsedControl"],
+        [data-testid="collapsedControl"] {
+            display: none !important;
+        }
+        </style>"""
+    )
+
+
 def _apply_agent_plan_to_form() -> None:
     plan: AgentPlan | None = st.session_state.get("agent_plan")
     if plan is None:
@@ -1874,28 +2035,112 @@ def _apply_agent_plan_to_form() -> None:
         st.session_state["hook_select"] = plan.hook_mode
     st.session_state["hook_emotion"] = plan.hook_emotion
     st.session_state["actor"] = f"actor:{plan.actor_id}" if plan.actor_id else "auto"
-    st.session_state["batch"] = plan.batch_count
+    st.session_state["talking_duration"] = int(
+        st.session_state.get("beginner_hook_duration", plan.talking_actor_duration_sec)
+    )
+    st.session_state["batch"] = int(st.session_state.get("beginner_batch", plan.batch_count))
     st.session_state["sub_preset"] = plan.subtitle_preset
     _sync_subtitle_preset()
+    st.session_state["ui_mode"] = "pro"
     st.session_state["agent_sync_notice"] = (
-        "已同步到「专业表单模式」，点上方标签页即可精细调整全部参数。"
+        "已同步到「专业模式」，可直接微调全部参数。"
     )
+
+
+def _render_mode_chooser() -> None:
+    _hide_sidebar_css()
+    icon_uri = _brand_icon_data_uri()
+    auth_user = _current_auth_user()
+    _, center, _ = st.columns([0.8, 3.2, 0.8])
+    with center:
+        head_l, head_r = st.columns([4, 1.4], vertical_alignment="center")
+        with head_l:
+            with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+                if icon_uri:
+                    st.html(
+                        f"<img class='ugc-brand-logo' src='{icon_uri}' alt='UGC Studio' />",
+                        width="content",
+                    )
+                st.title("UGC Studio", width="content")
+                st.html(
+                    "<span class='ugc-byline'>by <span>stormg</span></span>",
+                    width="content",
+                )
+        with head_r:
+            if server_mode_enabled() and auth_user is not None:
+                st.caption(f"👤 {auth_user.display_name}")
+                if st.button(
+                    "退出登录",
+                    key="chooser_logout",
+                    width="stretch",
+                    icon=":material/logout:",
+                ):
+                    _logout_current_user()
+        st.markdown("#### 请选择使用模式")
+        st.caption("进入后随时可以在右上角一键切换。")
+
+        col_easy, col_pro = st.columns(2, border=True, gap="medium")
+        with col_easy:
+            st.html(
+                """<div class="ugc-mode-card-body">
+                <div class="ugc-mode-title">✨ 新手友好模式</div>
+                <div class="ugc-mode-sub">更加简便 · 零配置直接出片</div>
+                <ul class="ugc-mode-list">
+                  <li>仅需 <strong>上传录屏 + App 介绍</strong>，可选 480p / 720p 与 4–6 秒开口</li>
+                  <li>自动使用已接入的 <strong>小云雀 Seedance 2.0 + Kimi + 豆包语音</strong></li>
+                  <li><strong>演员、音色与字幕自动轮换</strong>，隐藏左侧栏专注出片</li>
+                </ul>
+                </div>"""
+            )
+            if st.button(
+                "进入新手友好模式",
+                key="choose_beginner_mode",
+                type="primary",
+                width="stretch",
+                icon=":material/auto_awesome:",
+            ):
+                st.session_state["ui_mode"] = "beginner"
+                st.rerun()
+
+        with col_pro:
+            st.html(
+                """<div class="ugc-mode-card-body">
+                <div class="ugc-mode-title">🎛️ 专业模式</div>
+                <div class="ugc-mode-sub">任务设置更精细 · 完整工作台</div>
+                <ul class="ugc-mode-list">
+                  <li>完整侧栏：<strong>模型 / API 配置、演员音色绑定、团队权限</strong></li>
+                  <li>自由调整 <strong>目标语言、画面排版、开场模式与字幕样式</strong></li>
+                  <li>支持单条或 <strong>1–5 条批量精细控制</strong> 与试听配音</li>
+                </ul>
+                </div>"""
+            )
+            if st.button(
+                "进入专业模式",
+                key="choose_pro_mode",
+                type="primary",
+                width="stretch",
+                icon=":material/tune:",
+            ):
+                st.session_state["ui_mode"] = "pro"
+                st.rerun()
 
 
 def _agent_mode_panel(actors: dict) -> None:
     if st.session_state.pop("agent_clear_input", False):
         st.session_state["agent_prompt_input"] = ""
-    if prefill := st.session_state.pop("agent_prefill_prompt", ""):
-        st.session_state["agent_prompt_input"] = prefill
-    if (pending_prod := st.session_state.pop("agent_pending_product", None)) is not None:
-        st.session_state["agent_product_select"] = pending_prod
 
-    active_ws = _active_workspace_id()
-    profiles = list_product_profiles(workspace_id=active_ws if server_mode_enabled() else None)
-    profile_map = {p.product_name: p for p in profiles}
+    default_res = "480p"
+    try:
+        saved_res = load_settings().talking_actor.resolution
+        if saved_res in ("480p", "720p"):
+            default_res = saved_res
+    except (OSError, ValueError):
+        pass
+    st.session_state.setdefault("beginner_resolution", default_res)
+    st.session_state.setdefault("beginner_hook_duration", 4)
+    st.session_state.setdefault("beginner_batch", 1)
 
-    top_left, top_right = st.columns([3, 2], border=True, gap="medium")
-    with top_left:
+    with st.container(border=True):
         st.markdown("**1. 上传产品录屏**")
         agent_clips = st.file_uploader(
             "产品录屏 · 1–3 个 MP4",
@@ -1903,159 +2148,80 @@ def _agent_mode_panel(actors: dict) -> None:
             accept_multiple_files=True,
             key="agent_clips_upload",
         )
-        st.caption("直接拖入 1–3 段 App 操作录屏；横屏会自动补模糊背景，录屏原声会被替换为专业配音。")
-
-    with top_right:
-        st.markdown("**产品知识卡（选填，存一次以后不用重写）**")
-        product_options = [""] + list(profile_map)
-        if st.session_state.get("agent_product_select") not in product_options:
-            st.session_state["agent_product_select"] = ""
-        selected_name = st.selectbox(
-            "选用已保存产品",
-            product_options,
-            format_func=lambda v: "不选（直接在下方对话里介绍）" if not v else v,
-            key="agent_product_select",
-        )
-        selected_profile = profile_map.get(selected_name) if selected_name else None
-        if selected_profile:
-            lang_cn = _LANGUAGES.get(selected_profile.default_language, "英语")
-            st.caption(
-                f"已载入 `{selected_profile.product_name}`（默认{lang_cn}）："
-                f"{selected_profile.intro[:72]}{'…' if len(selected_profile.intro) > 72 else ''}"
-            )
-            if st.button(
-                "删除该产品卡",
-                key="delete_product_card",
-                icon=":material/delete:",
-            ):
-                delete_product_profile(
-                    selected_profile.product_name,
-                    workspace_id=selected_profile.workspace_id,
-                )
-                st.session_state["agent_pending_product"] = ""
-                st.rerun()
-        if prod_notice := st.session_state.pop("agent_product_notice", ""):
-            st.success(prod_notice)
-        with st.expander("新增 / 更新产品知识卡", icon=":material/bookmark_add:"):
-            with st.form("save_product_card_form", clear_on_submit=True, border=False):
-                pc_name = st.text_input("产品名", placeholder="TalkMaker", max_chars=80)
-                pc_lang = st.selectbox(
-                    "默认目标语言", list(_LANGUAGES), format_func=_LANGUAGES.get
-                )
-                pc_intro = st.text_area(
-                    "产品介绍（大白话即可）",
-                    placeholder="免费 AI 角色扮演聊天 App，角色长期不失忆、会发动态、还能一键生成假聊天截图…",
-                    height=74,
-                )
-                if st.form_submit_button("保存产品卡", width="stretch"):
-                    try:
-                        saved_p = save_product_profile(
-                            pc_name,
-                            pc_intro,
-                            default_language=pc_lang,
-                            workspace_id=active_ws,
-                        )
-                    except (ValueError, OSError) as exc:
-                        st.error(f"保存失败：{exc}")
-                    else:
-                        st.session_state["agent_pending_product"] = saved_p.product_name
-                        st.session_state["agent_product_notice"] = (
-                            f"已保存产品知识卡「{saved_p.product_name}」。"
-                        )
-                        st.rerun()
-
-    def _run_agent_plan(prompt_text: str) -> None:
-        chat_history = list(st.session_state.get("agent_chat", []))
-        actor_list = [
-            {
-                "actor_id": aid,
-                "display_name": a.profile.display_name,
-                "has_portrait": a.portrait_image is not None,
-                "has_video": a.reference_video is not None,
-            }
-            for aid, a in actors.items()
-        ]
-        try:
-            with st.spinner("AI 正在理解你的需求并规划最优投放参数…"):
-                plan = plan_ugc_from_chat(
-                    prompt_text,
-                    history=chat_history,
-                    current_plan=st.session_state.get("agent_plan"),
-                    available_actors=actor_list,
-                    hook_counts=count_hook_clips(),
-                    saved_products=profiles,
-                    selected_product=selected_profile,
-                )
-        except (ValueError, RuntimeError) as exc:
-            st.error(f"规划失败：{exc}")
-            return
-        chat_history.append({"role": "user", "content": prompt_text})
-        chat_history.append({"role": "assistant", "content": plan.reply_zh})
-        st.session_state["agent_chat"] = chat_history
-        if plan.ready_to_generate:
-            st.session_state["agent_plan"] = plan
-        st.session_state["agent_clear_input"] = True
-        st.rerun()
+        st.caption("拖入 1–3 段 App 操作录屏；横屏会自动补模糊背景，录屏原声会自动替换为配音。")
 
     with st.container(border=True):
-        st.markdown("**2. 告诉 AI 你想做什么视频（不用研究参数，直接说大白话）**")
+        st.markdown("**2. 介绍你的 App（直接写大白话即可）**")
         chat_history = st.session_state.get("agent_chat", [])
-        if not chat_history:
-            c1, c2, c3 = st.columns(3, gap="small")
-            prefix = (
-                f"给 {selected_profile.product_name}"
-                if selected_profile
-                else "给我的 App（名称：___，核心卖点：___）"
-            )
-            starters = (
-                (
-                    c1,
-                    "⚡ 省钱测款 · 3 条美国 TikTok",
-                    "starter_fast",
-                    f"{prefix} 做 3 条美国 TikTok 省钱测款视频，字幕自动轮换不同风格，口吻自然接地气。",
-                ),
-                (
-                    c2,
-                    "🎬 爆款精修 · 1 条 4 秒真人开口",
-                    "starter_hero",
-                    f"{prefix} 做 1 条爆款精修版英语视频，前 4 秒真人开口对口型，情绪抓马一点。",
-                ),
-                (
-                    c3,
-                    "🌍 小语种出海 · 2 条西班牙语",
-                    "starter_es",
-                    f"{prefix} 做 2 条西班牙语省钱测款视频，适合拉美 TikTok 投流，字幕自动轮换。",
-                ),
-            )
-            for col, label, key, text in starters:
-                if col.button(label, key=key, width="stretch"):
-                    if selected_profile:
-                        _run_agent_plan(text)
-                    else:
-                        st.session_state["agent_prefill_prompt"] = text
-                        st.rerun()
-
         for msg in chat_history:
             with st.chat_message(msg["role"]):
                 st.markdown(msg["content"])
 
         user_msg = st.text_area(
-            "输入需求或修改意见",
+            "App 介绍或修改意见",
             key="agent_prompt_input",
-            height=84,
-            placeholder="例如：帮我给 TalkMaker 做 3 条美国 TikTok 省钱测款视频，卖点是 AI 角色长期不失忆、能发动态、能一键做假聊天截图（也可以追问：改成 1 条爆款精修开口版，用欧美染发女）",
+            height=96,
+            placeholder="例如：这是一款叫 TalkMaker 的免费 AI 角色扮演聊天 App，角色长期不失忆、能发动态、还能一键生成逼真假聊天截图…（生成方案后也可以继续输入修改意见）",
             label_visibility="collapsed",
         )
+
+        opt_res, opt_dur, opt_cnt = st.columns([2.3, 2.0, 1.7], gap="medium")
+        with opt_res:
+            chosen_res = st.segmented_control(
+                "视频画质（Seedance 2.0）",
+                ["480p", "720p"],
+                format_func={
+                    "480p": "480p（省积分）",
+                    "720p": "720p（高清）",
+                }.get,
+                required=True,
+                key="beginner_resolution",
+                width="stretch",
+            )
+        with opt_dur:
+            chosen_dur = st.segmented_control(
+                "真人对口型时长",
+                [4, 5, 6],
+                format_func=lambda s: f"{s} 秒",
+                required=True,
+                key="beginner_hook_duration",
+                width="stretch",
+            )
+        with opt_cnt:
+            chosen_batch = st.segmented_control(
+                "生成条数",
+                [1, 2, 3],
+                format_func=lambda n: f"{n} 条",
+                required=True,
+                key="beginner_batch",
+                width="stretch",
+            )
+
+        st.caption(
+            f"默认使用平台已接入配置（小云雀 Seedance 2.0 · Kimi · 豆包语音）"
+            f" · 演员库 {len(actors)} 位，演员 / 音色 / 字幕自动轮换。"
+        )
+        missing_voice = [
+            a.profile.display_name
+            for a in actors.values()
+            if not a.profile.default_voice
+        ]
+        if _can_admin() and missing_voice:
+            st.caption(
+                f"管理员提示：当前有 {len(missing_voice)} 位演员未单独绑定专属音色，"
+                "可在右上角「切到专业模式 → 真人演员库」里为男女演员分别设置豆包音色。"
+            )
+
         b1, b2 = st.columns([4, 1], gap="small")
         send_clicked = b1.button(
-            "让 AI 规划方案",
+            "生成口播方案",
             key="agent_send",
             type="primary",
             width="stretch",
             icon=":material/auto_awesome:",
         )
         if b2.button(
-            "清空对话",
+            "清空",
             key="agent_clear_chat",
             width="stretch",
             icon=":material/refresh:",
@@ -2064,40 +2230,61 @@ def _agent_mode_panel(actors: dict) -> None:
             st.session_state.pop("agent_plan", None)
             st.session_state["agent_clear_input"] = True
             st.rerun()
-        if send_clicked:
-            _run_agent_plan(user_msg)
 
-    if sync_notice := st.session_state.pop("agent_sync_notice", ""):
-        st.success(sync_notice)
+        if send_clicked:
+            actor_list = [
+                {
+                    "actor_id": aid,
+                    "display_name": a.profile.display_name,
+                    "has_portrait": a.portrait_image is not None,
+                    "has_video": a.reference_video is not None,
+                }
+                for aid, a in actors.items()
+            ]
+            try:
+                with st.spinner("正在生成英文口播文案与中文对照…"):
+                    plan = plan_ugc_from_chat(
+                        user_msg,
+                        history=chat_history,
+                        current_plan=st.session_state.get("agent_plan"),
+                        available_actors=actor_list,
+                        simple_mode=True,
+                        preferred_resolution=chosen_res,  # type: ignore[arg-type]
+                        preferred_duration_sec=int(chosen_dur),  # type: ignore[arg-type]
+                        preferred_batch_count=int(chosen_batch),
+                    )
+            except (ValueError, RuntimeError) as exc:
+                st.error(f"方案生成失败：{exc}")
+            else:
+                chat_history = list(chat_history)
+                chat_history.append({"role": "user", "content": user_msg})
+                chat_history.append({"role": "assistant", "content": plan.reply_zh})
+                st.session_state["agent_chat"] = chat_history
+                if plan.ready_to_generate:
+                    st.session_state["agent_plan"] = plan
+                st.session_state["agent_clear_input"] = True
+                st.rerun()
 
     plan: AgentPlan | None = st.session_state.get("agent_plan")
     if plan and plan.ready_to_generate:
         with st.container(border=True):
-            st.markdown("**3. 执行方案确认卡（确认后再出片，防误扣积分）**")
-            strategy_badge = (
-                "🎬 爆款精修 · 4 秒真人开口"
-                if plan.strategy == "hero_lipsync"
-                else "⚡ 极速测款 · 0 视频费"
-            )
+            st.markdown("**3. 确认文案并生成视频**")
             lang_label = _LANGUAGES.get(plan.language, plan.language)
-            sub_label = SUBTITLE_PRESET_LABELS.get(
-                plan.subtitle_preset, plan.subtitle_preset
-            ).split("（")[0]
             actor_label = (
-                f"演员：{plan.actor_display_name}"
+                f"指定演员：{plan.actor_display_name}"
                 if plan.actor_display_name
-                else "演员：自动轮换"
+                else "演员与音色：自动轮换"
             )
             with st.container(horizontal=True):
-                st.badge(strategy_badge, color="violet")
                 st.badge(f"产品：{plan.product_name}", color="blue")
-                st.badge(f"{lang_label} · {plan.batch_count} 条", color="green")
-                st.badge(f"字幕：{sub_label}", color="gray")
+                st.badge(f"Seedance 2.0 · {chosen_res} · {chosen_dur}s 开口", color="violet")
+                st.badge(f"{lang_label} · {chosen_batch} 条", color="green")
                 st.badge(actor_label, color="gray")
+                st.badge("字幕：自动轮换", color="gray")
 
             left_col, right_col = st.columns(2, gap="medium")
             with left_col:
-                st.caption(f"成片目标语言文案（{lang_label}）")
+                st.caption(f"成片口播方向（{lang_label}）")
                 st.markdown(f"**痛点：** {plan.pain_point}")
                 if plan.selling_points:
                     st.markdown(
@@ -2113,57 +2300,33 @@ def _agent_mode_panel(actors: dict) -> None:
                         + "\n".join(f"- {p}" for p in plan.selling_points_zh)
                     )
 
-            if plan.hook_mode == "ai_talking_actor":
-                st.warning(plan.cost_warning_zh)
-            else:
-                st.info(plan.cost_warning_zh)
-
-            act1, act2, act3 = st.columns([3, 2, 2], gap="small")
+            act1, act2 = st.columns([3, 1.4], gap="small")
             confirm_gen = act1.button(
-                "确认按此方案立即生成",
+                "确认生成视频",
                 key="agent_confirm_generate",
                 type="primary",
                 width="stretch",
                 icon=":material/movie:",
             )
             act2.button(
-                "带入专业表单微调",
+                "转到专业模式微调",
                 key="agent_apply_to_form",
                 on_click=_apply_agent_plan_to_form,
                 width="stretch",
                 icon=":material/tune:",
             )
-            if act3.button(
-                "存为产品知识卡",
-                key="agent_save_product",
-                width="stretch",
-                icon=":material/bookmark_add:",
-            ):
-                intro_text = "；".join(
-                    [p for p in [plan.pain_point_zh, *plan.selling_points_zh] if p]
-                ) or "；".join([plan.pain_point, *plan.selling_points])
-                try:
-                    saved_card = save_product_profile(
-                        plan.product_name,
-                        intro_text,
-                        default_language=plan.language,
-                        workspace_id=active_ws,
-                    )
-                except (ValueError, OSError) as exc:
-                    st.error(f"保存失败：{exc}")
-                else:
-                    st.session_state["agent_pending_product"] = saved_card.product_name
-                    st.session_state["agent_product_notice"] = (
-                        f"已保存产品知识卡「{saved_card.product_name}」，下次可直接选用。"
-                    )
-                    st.rerun()
 
             if confirm_gen:
                 if not 1 <= len(agent_clips) <= 3:
                     st.error("请先在上方「1. 上传产品录屏」上传 1–3 个 MP4，再点确认生成。")
                 else:
                     try:
-                        options = plan_to_request_options(plan)
+                        options = plan_to_request_options(
+                            plan,
+                            resolution_override=chosen_res,  # type: ignore[arg-type]
+                            duration_override=int(chosen_dur),  # type: ignore[arg-type]
+                            batch_override=int(chosen_batch),
+                        )
                         st.session_state["ugc_last"] = (
                             _run(options, agent_clips, None),
                             False,
@@ -2192,9 +2355,10 @@ def _apply_preset_fast_test() -> None:
 def _apply_preset_hero_lipsync() -> None:
     st.session_state["layout"] = "hook_then_demo"
     st.session_state["talking"] = True
+    st.session_state["talking_duration"] = max(4, int(st.session_state.get("talking_duration", 4)))
     st.session_state["batch"] = 1
     st.session_state["iaa_preset_notice"] = (
-        "已切换为「爆款精修模式」：经典 3+12 + 4 秒真人开口对口型，精修冲量（完成后可一键存为复用母片）。"
+        "已切换为「爆款精修模式」：经典分段 N+M + 真人开口对口型（可自定义前段 4–10 秒与后段时长）。"
     )
 
 
@@ -2317,22 +2481,22 @@ def main() -> None:
         border: 1px solid rgba(148, 163, 184, 0.14);
         border-radius: 10px;
     }
-    .st-key-generate button, .st-key-agent_confirm_generate button, .st-key-agent_send button, .st-key-server_login_submit button {
+    .st-key-generate button, .st-key-agent_confirm_generate button, .st-key-agent_send button, .st-key-server_login_submit button, .st-key-choose_beginner_mode button, .st-key-choose_pro_mode button {
         background: linear-gradient(135deg, #8B5CF6 0%, #06B6D4 100%) !important;
         border: none !important;
         color: #FFFFFF !important;
         font-weight: 700 !important;
         letter-spacing: 0.02em;
+        min-height: 44px;
         box-shadow: 0 6px 20px rgba(139, 92, 246, 0.35);
         transition: transform 0.15s ease, box-shadow 0.15s ease;
     }
-    .st-key-generate button:hover, .st-key-agent_confirm_generate button:hover, .st-key-agent_send button:hover, .st-key-server_login_submit button:hover {
+    .st-key-generate button:hover, .st-key-agent_confirm_generate button:hover, .st-key-agent_send button:hover, .st-key-server_login_submit button:hover, .st-key-choose_beginner_mode button:hover, .st-key-choose_pro_mode button:hover {
         transform: translateY(-1px);
         box-shadow: 0 8px 26px rgba(6, 182, 212, 0.42);
     }
     .st-key-preset_fast_test button, .st-key-preset_hero_lipsync button,
-    .st-key-polish_brief button, .st-key-translate_brief button,
-    .st-key-starter_fast button, .st-key-starter_hero button, .st-key-starter_es button {
+    .st-key-polish_brief button, .st-key-translate_brief button {
         background: rgba(24, 32, 52, 0.9);
         border: 1px solid rgba(139, 92, 246, 0.30);
         color: #E2E8F0;
@@ -2341,6 +2505,34 @@ def main() -> None:
     .st-key-polish_brief button:hover, .st-key-translate_brief button:hover {
         border-color: rgba(6, 182, 212, 0.65);
         background: rgba(30, 41, 66, 0.95);
+    }
+    .ugc-mode-card-body {
+        min-height: 215px;
+        display: flex;
+        flex-direction: column;
+        padding: 4px 2px 10px 2px;
+    }
+    .ugc-mode-title {
+        font-size: 1.45rem;
+        font-weight: 800;
+        color: #F8FAFC;
+        line-height: 1.3;
+        margin-bottom: 6px;
+    }
+    .ugc-mode-sub {
+        font-size: 0.9rem;
+        color: #94A3B8;
+        margin-bottom: 16px;
+    }
+    .ugc-mode-list {
+        margin: 0;
+        padding-left: 1.15rem;
+        color: #E2E8F0;
+        font-size: 0.95rem;
+        line-height: 1.7;
+    }
+    .ugc-mode-list li {
+        margin-bottom: 6px;
     }
     .ugc-brand-logo {
         width: 46px;
@@ -2371,6 +2563,8 @@ def main() -> None:
     footer { visibility: hidden; }
     </style>""")
     if not _render_server_login_gate():
+        _hide_sidebar_css()
+        _emit_desktop_ready()
         return
     if "studio_defaults_loaded" not in st.session_state:
         try:
@@ -2380,270 +2574,374 @@ def main() -> None:
         if saved_studio:
             _apply_studio_defaults_to_session(saved_studio, overwrite=False)
         st.session_state["studio_defaults_loaded"] = True
-    actors = _sidebar()
+
+    ui_mode = st.session_state.get("ui_mode")
+    if ui_mode not in ("beginner", "pro"):
+        _render_mode_chooser()
+        _emit_desktop_ready()
+        return
+
     icon_uri = _brand_icon_data_uri()
-    with st.container(horizontal=True, vertical_alignment="center", gap="small"):
-        if icon_uri:
+    auth_user = _current_auth_user()
+    if ui_mode == "beginner":
+        _hide_sidebar_css()
+        actors = _load_actors_cached()
+        _, main_col, _ = st.columns([0.5, 4.0, 0.5])
+        with main_col:
+            h_left, h_right = st.columns([3.6, 1.8], vertical_alignment="center")
+            with h_left:
+                with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+                    if icon_uri:
+                        st.html(
+                            f"<img class='ugc-brand-logo' src='{icon_uri}' alt='UGC Studio' />",
+                            width="content",
+                        )
+                    st.title("UGC Studio", width="content")
+                    st.html(
+                        "<span class='ugc-byline'>by <span>stormg</span></span>",
+                        width="content",
+                    )
+                    st.badge("新手友好模式", color="violet")
+            with h_right:
+                if server_mode_enabled() and auth_user is not None:
+                    b_pro, b_out = st.columns(2, gap="small")
+                    if b_pro.button(
+                        "切到专业模式",
+                        key="switch_to_pro",
+                        width="stretch",
+                        icon=":material/tune:",
+                    ):
+                        st.session_state["ui_mode"] = "pro"
+                        st.rerun()
+                    if b_out.button(
+                        "退出登录",
+                        key="beginner_logout",
+                        width="stretch",
+                        icon=":material/logout:",
+                    ):
+                        _logout_current_user()
+                else:
+                    if st.button(
+                        "切到专业模式",
+                        key="switch_to_pro",
+                        width="stretch",
+                        icon=":material/tune:",
+                    ):
+                        st.session_state["ui_mode"] = "pro"
+                        st.rerun()
+            _agent_mode_panel(actors)
+            if "ugc_last" in st.session_state:
+                _results(*st.session_state["ugc_last"])
+        _emit_desktop_ready()
+        return
+
+    actors = _sidebar()
+    h_left, h_right = st.columns([4.2, 1.3], vertical_alignment="center")
+    with h_left:
+        with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+            if icon_uri:
+                st.html(
+                    f"<img class='ugc-brand-logo' src='{icon_uri}' alt='UGC Studio' />",
+                    width="content",
+                )
+            st.title("UGC Studio", width="content")
             st.html(
-                f"<img class='ugc-brand-logo' src='{icon_uri}' alt='UGC Studio' />",
+                "<span class='ugc-byline'>by <span>stormg</span></span>",
                 width="content",
             )
-        st.title("UGC Studio", width="content")
-        st.html(
-            "<span class='ugc-byline'>by <span>stormg</span></span>",
-            width="content",
-        )
-        st.badge("PRO DARK  ·  9:16  ·  30 fps", color="violet")
+            st.badge("专业模式  ·  9:16  ·  30 fps", color="violet")
+    with h_right:
+        if st.button(
+            "切到新手模式",
+            key="switch_to_beginner",
+            width="stretch",
+            icon=":material/auto_awesome:",
+        ):
+            st.session_state["ui_mode"] = "beginner"
+            st.rerun()
     st.caption("海外 IAA / IAP 短视频批量工坊 · 演员对口型 + 情绪母片 + 多风格去重字幕。")
+    if sync_notice := st.session_state.pop("agent_sync_notice", ""):
+        st.success(sync_notice)
 
-    tab_agent, tab_pro = st.tabs(
-        ["✨ AI 对话模式（新手一句话出片 · v0.1.0）", "🎛️ 专业表单模式（精细控制）"]
-    )
-    with tab_agent:
-        _agent_mode_panel(actors)
+    brief, settings = st.columns([5, 4], border=True, gap="medium")
+    with brief:
+        st.subheader("产品与素材")
+        name = st.text_input(
+            "产品名称",
+            placeholder="TalkMaker",
+            max_chars=80,
+            key="product_name_input",
+        )
+        intro = st.text_area(
+            "产品介绍（中文大白话 / 商店简介均可）",
+            placeholder="例如：一款免费 AI 角色扮演聊天 App，可自定义角色背景和性格、长期不失忆，角色还会自己发动态、生成逼真假聊天故事…",
+            height=88,
+            key="product_intro_input",
+        )
+        if st.button(
+            "AI 一键润色痛点 & 卖点（IAA 转化向）",
+            key="polish_brief",
+            width="stretch",
+            icon=":material/auto_fix_high:",
+            help="调用侧栏已配置的文案 LLM，按当前目标语言自动生成高转化痛点和卖点，并附中文对照。",
+        ):
+            target_lang = st.session_state.get("language", "en")
+            try:
+                with st.spinner("正在按 IAA 投放标准润色痛点与卖点…"):
+                    polished = polish_product_brief(name, intro, target_lang)
+                st.session_state["pain_point_input"] = polished["pain_point"]
+                st.session_state["selling_points_input"] = "\n".join(
+                    polished["selling_points"]
+                )
+                st.session_state["brief_zh_preview"] = {
+                    "pain_point": polished.get("pain_point_zh", ""),
+                    "selling_points": "\n".join(
+                        polished.get("selling_points_zh") or []
+                    ),
+                    "recommended_emotion": polished.get("recommended_emotion", ""),
+                }
+                st.success("已自动填充痛点与卖点，并同步生成中文对照。")
+            except (ValueError, RuntimeError) as exc:
+                st.error(f"AI 润色失败：{exc}")
+        pain = st.text_input(
+            "一句话痛点",
+            placeholder="My AI chatbots keep forgetting my lore and breaking character.",
+            max_chars=300,
+            key="pain_point_input",
+        )
+        selling = st.text_area(
+            "卖点（选填）",
+            placeholder="每行 1 条，最多 5 条",
+            height=96,
+            key="selling_points_input",
+        )
+        if st.button(
+            "翻译当前痛点与卖点为中文",
+            key="translate_brief",
+            width="stretch",
+            icon=":material/translate:",
+            help="把上面输入框里的外语痛点和卖点翻译成中文显示，方便核对含义。",
+        ):
+            try:
+                with st.spinner("正在翻译为中文…"):
+                    translated = translate_to_chinese(
+                        {"pain_point": pain, "selling_points": selling}
+                    )
+                st.session_state["brief_zh_preview"] = translated
+            except (ValueError, RuntimeError) as exc:
+                st.error(f"翻译失败：{exc}")
+        if zh_preview := st.session_state.get("brief_zh_preview"):
+            with st.container(border=True):
+                emo = zh_preview.get("recommended_emotion", "")
+                emo_suffix = (
+                    f"  ·  推荐开场情绪：{EMOTION_LABELS[emo]}"
+                    if emo in EMOTION_LABELS
+                    else ""
+                )
+                st.caption(f"中文对照（仅方便核对，不会改变生成语言）{emo_suffix}")
+                if zh_pain := zh_preview.get("pain_point", "").strip():
+                    st.markdown(f"**痛点：** {zh_pain}")
+                if zh_points := [
+                    line.strip()
+                    for line in zh_preview.get("selling_points", "").splitlines()
+                    if line.strip()
+                ]:
+                    st.markdown(
+                        "**卖点：**\n" + "\n".join(f"- {line}" for line in zh_points)
+                    )
+        files = st.file_uploader(
+            "产品录屏 · 1–3 个 MP4",
+            type=["mp4"],
+            accept_multiple_files=True,
+            key="product_clips_upload",
+        )
+        st.caption("按上传顺序剪辑。横屏录屏自动填充模糊背景，录屏原声将被替换。")
 
-    with tab_pro:
-        brief, settings = st.columns([5, 4], border=True, gap="medium")
-        with brief:
-            st.subheader("产品与素材")
-            name = st.text_input(
-                "产品名称",
-                placeholder="TalkMaker",
-                max_chars=80,
-                key="product_name_input",
-            )
-            intro = st.text_area(
-                "产品介绍（中文大白话 / 商店简介均可）",
-                placeholder="例如：一款免费 AI 角色扮演聊天 App，可自定义角色背景和性格、长期不失忆，角色还会自己发动态、生成逼真假聊天故事…",
-                height=88,
-                key="product_intro_input",
-            )
-            if st.button(
-                "AI 一键润色痛点 & 卖点（IAA 转化向）",
-                key="polish_brief",
-                width="stretch",
-                icon=":material/auto_fix_high:",
-                help="调用侧栏已配置的文案 LLM，按当前目标语言自动生成高转化痛点和卖点，并附中文对照。",
-            ):
-                target_lang = st.session_state.get("language", "en")
-                try:
-                    with st.spinner("正在按 IAA 投放标准润色痛点与卖点…"):
-                        polished = polish_product_brief(name, intro, target_lang)
-                    st.session_state["pain_point_input"] = polished["pain_point"]
-                    st.session_state["selling_points_input"] = "\n".join(
-                        polished["selling_points"]
-                    )
-                    st.session_state["brief_zh_preview"] = {
-                        "pain_point": polished.get("pain_point_zh", ""),
-                        "selling_points": "\n".join(
-                            polished.get("selling_points_zh") or []
-                        ),
-                        "recommended_emotion": polished.get("recommended_emotion", ""),
-                    }
-                    st.success("已自动填充痛点与卖点，并同步生成中文对照。")
-                except (ValueError, RuntimeError) as exc:
-                    st.error(f"AI 润色失败：{exc}")
-            pain = st.text_input(
-                "一句话痛点",
-                placeholder="My AI chatbots keep forgetting my lore and breaking character.",
-                max_chars=300,
-                key="pain_point_input",
-            )
-            selling = st.text_area(
-                "卖点（选填）",
-                placeholder="每行 1 条，最多 5 条",
-                height=96,
-                key="selling_points_input",
-            )
-            if st.button(
-                "翻译当前痛点与卖点为中文",
-                key="translate_brief",
-                width="stretch",
-                icon=":material/translate:",
-                help="把上面输入框里的外语痛点和卖点翻译成中文显示，方便核对含义。",
-            ):
-                try:
-                    with st.spinner("正在翻译为中文…"):
-                        translated = translate_to_chinese(
-                            {"pain_point": pain, "selling_points": selling}
-                        )
-                    st.session_state["brief_zh_preview"] = translated
-                except (ValueError, RuntimeError) as exc:
-                    st.error(f"翻译失败：{exc}")
-            if zh_preview := st.session_state.get("brief_zh_preview"):
-                with st.container(border=True):
-                    emo = zh_preview.get("recommended_emotion", "")
-                    emo_suffix = (
-                        f"  ·  推荐开场情绪：{EMOTION_LABELS[emo]}"
-                        if emo in EMOTION_LABELS
-                        else ""
-                    )
-                    st.caption(f"中文对照（仅方便核对，不会改变生成语言）{emo_suffix}")
-                    if zh_pain := zh_preview.get("pain_point", "").strip():
-                        st.markdown(f"**痛点：** {zh_pain}")
-                    if zh_points := [
-                        line.strip()
-                        for line in zh_preview.get("selling_points", "").splitlines()
-                        if line.strip()
-                    ]:
-                        st.markdown(
-                            "**卖点：**\n" + "\n".join(f"- {line}" for line in zh_points)
-                        )
-            files = st.file_uploader(
-                "产品录屏 · 1–3 个 MP4",
-                type=["mp4"],
-                accept_multiple_files=True,
-                key="product_clips_upload",
-            )
-            st.caption("按上传顺序剪辑。横屏录屏自动填充模糊背景，录屏原声将被替换。")
-
-        with settings:
-            st.subheader("生成设置")
-            p1, p2 = st.columns(2, gap="small")
-            p1.button(
-                "极速测款（0 视频费）",
-                key="preset_fast_test",
-                on_click=_apply_preset_fast_test,
-                width="stretch",
-                icon=":material/bolt:",
-                help="使用本地情绪母片库 + 3 条去重裂变，几乎零成本批量测文案。",
-            )
-            p2.button(
-                "爆款精修（4 秒开口）",
-                key="preset_hero_lipsync",
-                on_click=_apply_preset_hero_lipsync,
-                width="stretch",
-                icon=":material/auto_awesome:",
-                help="经典 3+12 + 4 秒真人开口对口型，适合拿跑通的爆款文案做高点击精修版。",
-            )
-            if notice := st.session_state.pop("iaa_preset_notice", ""):
-                st.caption(notice)
-            st.session_state.setdefault("layout", "hook_then_demo")
-            layout = st.segmented_control(
-                "画面排版",
-                _LAYOUTS,
-                format_func=_LAYOUTS.get,
-                required=True,
-                key="layout",
-                width="stretch",
-                help="经典模式在开场口播后切入录屏。上下分屏与画中画全程展示演员和录屏。",
-            )
-            left, right = st.columns([2, 3])
-            language = left.selectbox(
-                "目标语言", _LANGUAGES, format_func=_LANGUAGES.get, key="language"
-            )
-            talking = st.checkbox("真人对口型", key="talking")
-            hook = right.selectbox(
-                "开场画面",
-                _HOOKS,
-                format_func=_HOOKS.get,
-                disabled=talking,
-                key="hook_select",
-            )
-            hook_emotion = "auto"
-            if talking:
-                hook = "ai_talking_actor"
-                scope = "仅开场" if layout == "hook_then_demo" else "全程（最长 30 秒）"
-                st.caption(f"{scope}对口型。缺少网关配置时使用反应片段或运镜图。")
-            if hook == "local_clips":
-                counts = count_hook_clips()
-                hook_emotion = st.selectbox(
-                    "母片情绪匹配",
-                    EMOTION_LABELS,
-                    format_func=EMOTION_LABELS.get,
-                    key="hook_emotion",
+    with settings:
+        st.subheader("生成设置")
+        p1, p2 = st.columns(2, gap="small")
+        p1.button(
+            "极速测款（0 视频费）",
+            key="preset_fast_test",
+            on_click=_apply_preset_fast_test,
+            width="stretch",
+            icon=":material/bolt:",
+            help="使用本地情绪母片库 + 3 条去重裂变，几乎零成本批量测文案。",
+        )
+        p2.button(
+            "爆款精修（真人开口）",
+            key="preset_hero_lipsync",
+            on_click=_apply_preset_hero_lipsync,
+            width="stretch",
+            icon=":material/auto_awesome:",
+            help="经典分段 N+M + 真人开口对口型，适合拿跑通的爆款文案做高点击精修版。",
+        )
+        if notice := st.session_state.pop("iaa_preset_notice", ""):
+            st.caption(notice)
+        st.session_state.setdefault("layout", "hook_then_demo")
+        st.session_state.setdefault("talking_duration", 4)
+        st.session_state.setdefault("body_duration", 12)
+        if st.session_state.get("talking") and int(st.session_state["talking_duration"]) < 4:
+            st.session_state["talking_duration"] = 4
+        cur_hook_sec = int(st.session_state["talking_duration"])
+        cur_body_sec = int(st.session_state["body_duration"])
+        dynamic_layouts = {
+            "hook_then_demo": f"经典 {cur_hook_sec}+{cur_body_sec}",
+            "split_screen": "上下分屏",
+            "pip_reaction": "画中画",
+        }
+        layout = st.segmented_control(
+            "画面排版",
+            dynamic_layouts,
+            format_func=dynamic_layouts.get,
+            required=True,
+            key="layout",
+            width="stretch",
+            help="经典 N+M 在前段开场口播后切入后段产品录屏，可自由自定义前段 N 秒与后段 M 秒。上下分屏与画中画全程展示演员和录屏。",
+        )
+        hook_duration: int | None = None
+        body_duration: int | None = None
+        if layout == "hook_then_demo":
+            min_hook = 4 if st.session_state.get("talking") else 3
+            d1, d2 = st.columns(2, gap="small")
+            hook_duration = int(
+                d1.number_input(
+                    "前段开场 N（秒）",
+                    min_value=min_hook,
+                    max_value=10,
+                    step=1,
+                    key="talking_duration",
+                    help="前段真人开口 / 情绪开场时长（推荐 4–6 秒；勾选真人对口型时最低 4 秒）。",
                 )
-                st.caption(
-                    f"母片库存：痛点 {counts['frustrated']} · 惊喜 {counts['surprised']} · "
-                    f"轻松 {counts['casual']} · 通用 {counts['general']}（不足时自动回退自拍图）。"
-                )
-            elif hook == "external_i2v":
-                st.caption("未配置图生视频接口时改用自拍图。")
-            actor_id, portrait = _actor_input(actors, hook)
-            if st.button(
-                "试听当前配音（3 秒）",
-                key="main_tts_preview",
-                width="stretch",
-                icon=":material/volume_up:",
-            ):
-                try:
-                    effective = load_settings().tts
-                    actor_voice = (
-                        actors[actor_id].profile.default_voice
-                        if actor_id and actor_id in actors
-                        else None
-                    )
-                    with st.spinner("正在合成试听音频…"):
-                        audio_bytes = preview_voice(
-                            effective, language, voice_name=actor_voice
-                        )
-                    st.session_state["main_preview_audio"] = (
-                        audio_bytes,
-                        f"{effective.provider} · {actor_voice or effective.voice or 'default'}",
-                    )
-                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
-                    st.error(f"试听失败：{exc}")
-            if preview_data := st.session_state.get("main_preview_audio"):
-                st.caption(f"当前试听：{preview_data[1]}")
-                st.audio(preview_data[0], format="audio/mp3")
-            st.session_state.setdefault("batch", 1)
-            batch = st.slider("生成版本数", 1, 5, key="batch")
-            with st.container(horizontal=True):
-                music = st.toggle("背景音乐", value=True)
-                subtitles = st.toggle("逐词字幕", value=True)
-            subtitle_style = _subtitle_controls() if subtitles else SubtitleStyle()
-            st.caption("将使用侧栏已配置的 LLM、配音和开场服务联网生成成片。")
-            submit = st.button(
-                "生成 AI UGC 视频",
-                key="generate",
-                type="primary",
-                width="stretch",
-                icon=":material/movie:",
             )
-        if submit:
-            points = [p.strip() for p in selling.splitlines() if p.strip()]
-            if not name.strip() or len(pain.strip()) < 2:
-                st.error("请填写产品名称和至少两个字符的痛点。")
-            elif len(points) > 5:
-                st.error("卖点最多 5 条，请删去多余的行。")
-            elif not 1 <= len(files) <= 3:
-                st.error("请上传 1–3 个 MP4 录屏。")
-            elif st.session_state["actor"] == "temp" and not portrait:
-                st.error("请上传本次使用的照片，或切换演员来源。")
-            else:
-                options = dict(
-                    product_name=name,
-                    pain_point=pain,
-                    selling_points=points,
-                    language=language,
-                    hook_mode=hook,
-                    hook_emotion=hook_emotion,
-                    layout_mode=layout,
-                    actor_id=actor_id,
-                    batch_count=batch,
-                    bgm_enabled=music,
-                    subtitle_enabled=subtitles,
-                    subtitle_style=subtitle_style,
-                    dry_run=False,
+            body_duration = int(
+                d2.number_input(
+                    "后段演示 M（秒）",
+                    min_value=6,
+                    max_value=30,
+                    step=1,
+                    key="body_duration",
+                    help="后段产品录屏口播演示 + CTA 目标时长（默认 12 秒，自动按时长匹配文案字数）。",
                 )
-                try:
-                    st.session_state["ugc_last"] = (
-                        _run(options, files, portrait),
-                        False,
+            )
+        left, right = st.columns([2, 3])
+        language = left.selectbox(
+            "目标语言", _LANGUAGES, format_func=_LANGUAGES.get, key="language"
+        )
+        talking = st.checkbox("真人对口型", key="talking")
+        hook = right.selectbox(
+            "开场画面",
+            _HOOKS,
+            format_func=_HOOKS.get,
+            disabled=talking,
+            key="hook_select",
+        )
+        hook_emotion = "auto"
+        if talking:
+            hook = "ai_talking_actor"
+            if layout == "hook_then_demo" and hook_duration is not None and hook_duration < 4:
+                hook_duration = 4
+            scope = f"前段 {hook_duration or 4} 秒" if layout == "hook_then_demo" else "全程（最长 30 秒）"
+            st.caption(f"{scope}对口型。缺少网关配置时使用反应片段或运镜图。")
+        if hook == "local_clips":
+            counts = count_hook_clips()
+            hook_emotion = st.selectbox(
+                "母片情绪匹配",
+                EMOTION_LABELS,
+                format_func=EMOTION_LABELS.get,
+                key="hook_emotion",
+            )
+            st.caption(
+                f"母片库存：痛点 {counts['frustrated']} · 惊喜 {counts['surprised']} · "
+                f"轻松 {counts['casual']} · 通用 {counts['general']}（不足时自动回退自拍图）。"
+            )
+        elif hook == "external_i2v":
+            st.caption("未配置图生视频接口时改用自拍图。")
+        actor_id, portrait = _actor_input(actors, hook)
+        if st.button(
+            "试听当前配音（3 秒）",
+            key="main_tts_preview",
+            width="stretch",
+            icon=":material/volume_up:",
+        ):
+            try:
+                effective = load_settings().tts
+                actor_voice = (
+                    actors[actor_id].profile.default_voice
+                    if actor_id and actor_id in actors
+                    else None
+                )
+                with st.spinner("正在合成试听音频…"):
+                    audio_bytes = preview_voice(
+                        effective, language, voice_name=actor_voice
                     )
-                except ValueError:
-                    st.error("请检查演员照片、文件名和输入内容。")
-                except OSError:
-                    st.error("无法保存任务，请检查磁盘空间与目录写入权限。")
-                except (subprocess.SubprocessError, RuntimeError):
-                    st.error("素材准备失败，请检查 FFmpeg、ffprobe 与字体是否可用。")
+                st.session_state["main_preview_audio"] = (
+                    audio_bytes,
+                    f"{effective.provider} · {actor_voice or effective.voice or 'default'}",
+                )
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                st.error(f"试听失败：{exc}")
+        if preview_data := st.session_state.get("main_preview_audio"):
+            st.caption(f"当前试听：{preview_data[1]}")
+            st.audio(preview_data[0], format="audio/mp3")
+        st.session_state.setdefault("batch", 1)
+        batch = st.slider("生成版本数", 1, 5, key="batch")
+        with st.container(horizontal=True):
+            music = st.toggle("背景音乐", value=True)
+            subtitles = st.toggle("逐词字幕", value=True)
+        subtitle_style = _subtitle_controls() if subtitles else SubtitleStyle()
+        st.caption("将使用侧栏已配置的 LLM、配音和开场服务联网生成成片。")
+        submit = st.button(
+            "生成 AI UGC 视频",
+            key="generate",
+            type="primary",
+            width="stretch",
+            icon=":material/movie:",
+        )
+    if submit:
+        points = [p.strip() for p in selling.splitlines() if p.strip()]
+        if not name.strip() or len(pain.strip()) < 2:
+            st.error("请填写产品名称和至少两个字符的痛点。")
+        elif len(points) > 5:
+            st.error("卖点最多 5 条，请删去多余的行。")
+        elif not 1 <= len(files) <= 3:
+            st.error("请上传 1–3 个 MP4 录屏。")
+        elif st.session_state["actor"] == "temp" and not portrait:
+            st.error("请上传本次使用的照片，或切换演员来源。")
+        else:
+            options = dict(
+                product_name=name,
+                pain_point=pain,
+                selling_points=points,
+                language=language,
+                hook_mode=hook,
+                hook_emotion=hook_emotion,
+                layout_mode=layout,
+                talking_actor_duration_sec=hook_duration,
+                body_duration_sec=body_duration,
+                actor_id=actor_id,
+                batch_count=batch,
+                bgm_enabled=music,
+                subtitle_enabled=subtitles,
+                subtitle_style=subtitle_style,
+                dry_run=False,
+            )
+            try:
+                st.session_state["ugc_last"] = (
+                    _run(options, files, portrait),
+                    False,
+                )
+            except ValueError:
+                st.error("请检查演员照片、文件名和输入内容。")
+            except OSError:
+                st.error("无法保存任务，请检查磁盘空间与目录写入权限。")
+            except (subprocess.SubprocessError, RuntimeError):
+                st.error("素材准备失败，请检查 FFmpeg、ffprobe 与字体是否可用。")
 
     if "ugc_last" in st.session_state:
         _results(*st.session_state["ugc_last"])
 
-    if os.getenv("MPT_DESKTOP") == "1":
-        # Tell desktop/ui/startup.js to dismiss the splash overlay once rendered.
-        st.html('<style id="mpt-desktop-ready"></style>')
+    _emit_desktop_ready()
 
 
 if __name__ == "__main__":

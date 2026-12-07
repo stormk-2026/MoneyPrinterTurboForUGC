@@ -29,7 +29,11 @@ from .server_runtime import (
 )
 from .settings import Prices, load_settings
 from .subtitle_tiktok import resolve_subtitle_style, write_ass
-from .tts_align import rebuild_voice_with_native_hook, synthesize_voice
+from .tts_align import (
+    pick_actor_fallback_voice,
+    rebuild_voice_with_native_hook,
+    synthesize_voice,
+)
 
 logger = logging.getLogger(__name__)
 Progress = Callable[[str, int, float], None]
@@ -102,6 +106,14 @@ class UGCPipeline:
         try:
             with stage("script"):
                 settings = load_settings()
+                if request.talking_actor_resolution:
+                    settings = settings.model_copy(
+                        update={
+                            "talking_actor": settings.talking_actor.model_copy(
+                                update={"resolution": request.talking_actor_resolution}
+                            )
+                        }
+                    )
                 tracker.prices = settings.prices
                 clips = [Path(clip).resolve() for clip in request.product_clips]
                 # Detect missing or invalid uploads before spending on a script.
@@ -131,6 +143,7 @@ class UGCPipeline:
                 )
                 recipes = generate_dedup_recipes(request.batch_count, music)
 
+            rotation_offset = int(folder.name[:8], 16)
             for recipe in recipes:
                 i = recipe.variant_index
                 work = tmp / str(i)
@@ -138,15 +151,34 @@ class UGCPipeline:
                 item = tracker.variants[i]
                 usage = item["usage"]
                 script = result.script
-                actor = actors[(i - 1) % len(actors)] if actors else None
+                if actors:
+                    actor_idx = (
+                        0
+                        if request.actor_id
+                        else (rotation_offset + i - 1) % len(actors)
+                    )
+                    actor = actors[actor_idx]
+                else:
+                    actor = None
                 item["actor_id"] = actor.profile.actor_id if actor else None
+                item["actor_name"] = actor.profile.display_name if actor else None
+                item["talking_actor_resolution"] = (
+                    settings.talking_actor.resolution
+                    if request.hook_mode == "ai_talking_actor"
+                    else None
+                )
 
                 with stage("tts", i):
                     voiced = request
-                    if actor and actor.profile.default_voice and not request.voice_name:
-                        voiced = request.model_copy(
-                            update={"voice_name": actor.profile.default_voice}
+                    if actor and not request.voice_name:
+                        actor_voice = actor.profile.default_voice or pick_actor_fallback_voice(
+                            settings.tts, actor.profile.gender, rotation_offset + i - 1
                         )
+                        if actor_voice:
+                            voiced = request.model_copy(
+                                update={"voice_name": actor_voice}
+                            )
+                    item["voice_name"] = voiced.voice_name or settings.tts.voice or None
                     voice = synthesize_voice(
                         script, voiced, recipe, work, tts_cfg=settings.tts
                     )
@@ -182,7 +214,13 @@ class UGCPipeline:
                         if request.hook_emotion == "auto"
                         else request.hook_emotion
                     )
+                    hook_target_sec = (
+                        request.talking_actor_duration_sec
+                        if (not continuous and request.hook_mode == "ai_talking_actor")
+                        else None
+                    )
                     item["hook_emotion"] = resolved_emotion
+                    item["talking_actor_duration_sec"] = hook_target_sec
                     provider = get_hook_provider(
                         request.hook_mode,
                         settings,
@@ -195,6 +233,7 @@ class UGCPipeline:
                         spoken_text=spoken,
                         use_native_audio=use_native_audio,
                         hook_emotion=resolved_emotion,
+                        target_duration_sec=hook_target_sec,
                     )
                     hook = provider.render_hook(
                         script.hook_visual_prompt,
@@ -241,7 +280,9 @@ class UGCPipeline:
                     subtitles = None
                     if request.subtitle_enabled:
                         _, preset_used = resolve_subtitle_style(
-                            request.subtitle_style, variant_index=i
+                            request.subtitle_style,
+                            variant_index=i,
+                            rotation_offset=rotation_offset,
                         )
                         item["subtitle_preset"] = preset_used
                         subtitles = write_ass(
@@ -252,6 +293,7 @@ class UGCPipeline:
                             layout_mode=request.layout_mode,
                             style=request.subtitle_style,
                             variant_index=i,
+                            rotation_offset=rotation_offset,
                         )
 
                 with stage("mix", i):

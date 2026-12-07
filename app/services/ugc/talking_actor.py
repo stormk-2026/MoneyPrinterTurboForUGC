@@ -261,6 +261,7 @@ def _request_xyq_lipsync(
     usage: Usage,
     spoken_text: str = "",
     use_native_audio: bool = False,
+    target_duration_sec: int | None = None,
 ) -> Path:
     mime = _MIME.get(source.suffix.lower())
     if not mime:
@@ -287,7 +288,11 @@ def _request_xyq_lipsync(
         effective_source = extract_first_frame(source, extracted_still)
         media_flag = "--image"
 
-    target_sec = max(4, math.ceil(duration_sec))
+    target_sec = (
+        max(4, min(15, int(target_duration_sec)))
+        if target_duration_sec is not None
+        else max(4, math.ceil(duration_sec))
+    )
     clean_speech = " ".join(spoken_text.split()).strip()
     attach_ref_audio = (not use_native_audio) or (bool(clean_speech) and audio.is_file())
     if use_native_audio and clean_speech:
@@ -301,6 +306,7 @@ def _request_xyq_lipsync(
             f"Handheld vertical 9:16 smartphone selfie shot. {timbre_hint}"
             "Starting immediately at 0.0 seconds, the person looks directly into the camera and naturally "
             f'speaks these exact words: "{clean_speech}". '
+            f"Deliver the full line smoothly so it finishes cleanly within {target_sec} seconds. "
             "Clear realistic lip movement, subtle eye contact and micro-expressions, clean voice audio only, "
             "no background music, no text or subtitles on screen."
         ).strip()
@@ -566,6 +572,7 @@ def request_lipsync(
     usage: Usage,
     spoken_text: str = "",
     use_native_audio: bool = False,
+    target_duration_sec: int | None = None,
 ) -> Path:
     """Submit measured audio and an actor. Never follow a returned download URL."""
     if cfg.provider == "xyq_cli":
@@ -579,6 +586,7 @@ def request_lipsync(
             usage=usage,
             spoken_text=spoken_text,
             use_native_audio=use_native_audio,
+            target_duration_sec=target_duration_sec,
         )
     _check_endpoints(cfg)
     if not cfg.api_key:

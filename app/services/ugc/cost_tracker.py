@@ -81,6 +81,12 @@ class CostTracker:
                 {
                     "variant_index": i,
                     "actor_id": variant.get("actor_id"),
+                    "actor_name": variant.get("actor_name"),
+                    "voice_name": variant.get("voice_name"),
+                    "talking_actor_resolution": variant.get("talking_actor_resolution"),
+                    "talking_actor_duration_sec": variant.get(
+                        "talking_actor_duration_sec"
+                    ),
                     "hook_emotion": variant.get("hook_emotion"),
                     "subtitle_preset": variant.get("subtitle_preset"),
                     "talking_actor_fallback": variant.get(

@@ -120,6 +120,8 @@ def test_webui_fetch_and_pick_models_for_llm_and_xyq(tmp_path, monkeypatch):
 
     page = AppTest.from_file(PAGE, default_timeout=30).run()
     assert not page.exception
+    page.button(key="choose_pro_mode").click().run()
+    assert not page.exception
 
     # 1) LLM: fill URL + Key -> click fetch -> pick fetched model from dropdown -> save.
     _find(page.sidebar.text_input, "基础地址（Base URL）").set_value(

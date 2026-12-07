@@ -1,9 +1,12 @@
 """Reusable actors and one-task portraits. Media never comes from a URL."""
 
+import os
 import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
+from typing import Literal
 from uuid import uuid4
 
 from PIL import Image
@@ -243,6 +246,48 @@ def save_custom_actor(
     return ResolvedActor(
         profile, media if portrait else None, None if portrait else media
     )
+
+
+def update_actor_profile(
+    actor_id: str,
+    *,
+    default_voice: str | None = None,
+    gender: Literal["female", "male", "neutral"] | None = None,
+    display_name: str | None = None,
+) -> ResolvedActor:
+    """Update mutable metadata (default voice / gender / display name) for an existing actor."""
+    clean_id = _ACTOR_ID.validate_python(actor_id, strict=True)
+    root = _directory(paths.resource_directory("ugc_actors"))
+    folder = root / clean_id
+    if folder.is_symlink() or not folder.is_dir() or folder.resolve().parent != root.resolve():
+        raise ValueError("Selected actor is missing or invalid.")
+    existing = _load(folder)
+    updates: dict[str, object] = {}
+    if default_voice is not None:
+        cleaned_voice = default_voice.strip()
+        updates["default_voice"] = cleaned_voice or None
+    if gender is not None:
+        updates["gender"] = gender
+    if display_name is not None:
+        cleaned_name = display_name.strip()
+        if cleaned_name:
+            updates["display_name"] = cleaned_name
+    updated_profile = UGCActorProfile.model_validate(
+        {**existing.profile.model_dump(), **updates}
+    )
+    raw = updated_profile.model_dump_json(indent=2).encode("utf-8")
+    if len(raw) > 64 * 1024:
+        raise ValueError("Actor metadata too large.")
+    fd, tmp_name = tempfile.mkstemp(dir=folder, prefix=".actor-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as output:
+            output.write(raw)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(tmp_name, folder / "actor.json")
+    finally:
+        Path(tmp_name).unlink(missing_ok=True)
+    return _load(folder)
 
 
 def delete_actor(actor_id: str) -> bool:

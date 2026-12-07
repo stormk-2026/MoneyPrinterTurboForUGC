@@ -138,14 +138,18 @@ def available_subtitle_fonts() -> list[str]:
 
 
 def resolve_subtitle_style(
-    style: SubtitleStyle | None, variant_index: int = 1
+    style: SubtitleStyle | None,
+    variant_index: int = 1,
+    *,
+    rotation_offset: int = 0,
 ) -> tuple[SubtitleStyle, str]:
     """Resolve presets and batch rotation into concrete styling parameters."""
     base = style or SubtitleStyle()
     if base.preset == "custom":
         return base, "custom"
     if base.preset == "auto_rotate":
-        chosen = ROTATION_PRESETS[(max(1, variant_index) - 1) % len(ROTATION_PRESETS)]
+        slot = (max(1, variant_index) - 1 + rotation_offset) % len(ROTATION_PRESETS)
+        chosen = ROTATION_PRESETS[slot]
         resolved = base.model_copy(
             update={**PRESET_DEFINITIONS[chosen], "preset": chosen}
         )
@@ -356,11 +360,14 @@ def write_ass(
     layout_mode: LayoutMode = "hook_then_demo",
     style: SubtitleStyle | None = None,
     variant_index: int = 1,
+    rotation_offset: int = 0,
 ) -> Path:
     """Stage only the selected font beside the ASS file for libass fontsdir."""
     output_path = Path(output_path)
     auto_rotated = bool(style and style.preset == "auto_rotate")
-    resolved, _ = resolve_subtitle_style(style, variant_index=variant_index)
+    resolved, _ = resolve_subtitle_style(
+        style, variant_index=variant_index, rotation_offset=rotation_offset
+    )
     font_size = resolved.font_size
     family, font = _font(
         output_path.parent / "fonts", language, resolved.font_name, font_size
@@ -386,7 +393,9 @@ def write_ass(
         back_color = "&H80000000"
 
     margin_jitter = (
-        _ROTATION_MARGIN_OFFSETS[(max(1, variant_index) - 1) % len(_ROTATION_MARGIN_OFFSETS)]
+        _ROTATION_MARGIN_OFFSETS[
+            (max(1, variant_index) - 1 + rotation_offset) % len(_ROTATION_MARGIN_OFFSETS)
+        ]
         if auto_rotated
         else 0
     )

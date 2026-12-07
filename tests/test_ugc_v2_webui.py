@@ -25,6 +25,9 @@ def ui(tmp_path, monkeypatch):
     page = AppTest.from_file(PAGE, default_timeout=30).run()
     assert not page.exception
     assert any("mpt-desktop-ready" in item.body for item in page.get("html"))
+    page.button(key="choose_pro_mode").click().run()
+    assert not page.exception
+    assert any("mpt-desktop-ready" in item.body for item in page.get("html"))
     return page
 
 
@@ -269,3 +272,34 @@ def test_webui_delete_and_clear_actors(ui):
     ui.button(key="delete_actor").click().run()
     assert not ui.exception and not ui.error
     assert any("演员库为空" in c.value for c in ui.sidebar.caption)
+
+
+def test_webui_edit_actor_voice_and_gender(ui):
+    from app.services.ugc.actors import list_actors
+
+    ui.text_input(key="actor_name").set_value("Alex")
+    ui.file_uploader(key="actor_media").upload("alex.png", png(), "image/png")
+    ui.button(key="add_actor").click().run()
+    assert not ui.exception and not ui.error
+
+    actor = list_actors()[0]
+    aid = actor.profile.actor_id
+    assert actor.profile.default_voice is None
+
+    ui.selectbox(key=f"edit_actor_gender_{aid}").set_value("male")
+    ui.text_input(key=f"edit_actor_voice_{aid}").set_value("en_male_tim_uranus_bigtts")
+    ui.button(key="save_actor_voice").click().run()
+    assert not ui.exception and not ui.error
+
+    updated = list_actors()[0]
+    assert updated.profile.gender == "male"
+    assert updated.profile.default_voice == "en_male_tim_uranus_bigtts"
+    assert updated.portrait_image and updated.portrait_image.is_file()
+
+    # Selecting a built-in Doubao 3.0 voice preset populates the input and saves cleanly.
+    ui.selectbox(key=f"edit_actor_preset_{aid}").set_value(
+        "multi_male_jamie_v3_uranus_bigtts"
+    ).run()
+    ui.button(key="save_actor_voice").click().run()
+    assert not ui.exception and not ui.error
+    assert list_actors()[0].profile.default_voice == "multi_male_jamie_v3_uranus_bigtts"

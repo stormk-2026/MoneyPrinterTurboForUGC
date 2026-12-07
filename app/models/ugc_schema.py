@@ -30,6 +30,7 @@ SubtitlePreset = Literal[
 ]
 SubtitlePosition = Literal["lower_third", "bottom", "center", "top", "custom"]
 SubtitleAnimation = Literal["pop", "strong_pop", "none"]
+TalkingActorResolution = Literal["480p", "720p", "1080p"]
 TaskStatus = Literal["queued", "running", "completed", "failed"]
 NonEmpty = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
@@ -83,6 +84,9 @@ class UGCTaskRequest(_Model):
     hook_mode: HookMode = "ai_image_handheld"
     hook_emotion: HookEmotion = "auto"
     layout_mode: LayoutMode = "hook_then_demo"
+    talking_actor_resolution: TalkingActorResolution | None = None
+    talking_actor_duration_sec: int | None = Field(default=None, ge=3, le=10)
+    body_duration_sec: int | None = Field(default=None, ge=6, le=30)
     actor_id: ActorID | None = None
     actor_image_path: NonEmpty | None = None
     product_clips: list[NonEmpty] = Field(min_length=1, max_length=5)

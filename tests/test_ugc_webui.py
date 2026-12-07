@@ -9,9 +9,16 @@ from app.services.ugc.pipeline import UGCPipeline
 PAGE = Path(__file__).resolve().parents[1] / "webui" / "ugc_studio.py"
 
 
-def test_studio_modes_and_required_inputs():
-    studio = AppTest.from_file(PAGE, default_timeout=30).run()
+def _open_pro_studio(timeout: int = 30) -> AppTest:
+    studio = AppTest.from_file(PAGE, default_timeout=timeout).run()
     assert not studio.exception
+    studio.button(key="choose_pro_mode").click().run()
+    assert not studio.exception
+    return studio
+
+
+def test_studio_modes_and_required_inputs():
+    studio = _open_pro_studio(30)
     assert studio.title[0].value == "UGC Studio"
     assert all(t.label != "离线演示" for t in studio.toggle)
     assert all(b.key != "demo" for b in studio.button)
@@ -51,7 +58,7 @@ def test_uploaded_video_and_results_survive_reruns(tmp_path, monkeypatch):
         "libx264",
         mp4,
     )
-    studio = AppTest.from_file(PAGE, default_timeout=180).run()
+    studio = _open_pro_studio(180)
     studio.text_input(key="product_name_input").set_value("Example")
     studio.text_input(key="pain_point_input").set_value("Lost time again?")
     studio.toggle[0].set_value(False)
@@ -123,7 +130,7 @@ def test_polish_and_translate_brief_and_script_in_webui(tmp_path, monkeypatch):
     monkeypatch.setattr("app.services.ugc.script_gen.translate_to_chinese", fake_translate)
     monkeypatch.setattr(UGCPipeline, "run", fake_run)
 
-    studio = AppTest.from_file(PAGE, default_timeout=30).run()
+    studio = _open_pro_studio(30)
     studio.text_input(key="product_name_input").set_value("TalkMaker")
     studio.text_area(key="product_intro_input").set_value("免费 AI 角色扮演聊天 App，不失忆")
     studio.button(key="polish_brief").click().run()
@@ -157,7 +164,7 @@ def test_subtitle_customization_and_auto_rotate_in_webui(tmp_path, monkeypatch):
 
     monkeypatch.setattr(UGCPipeline, "run", fake_run)
 
-    studio = AppTest.from_file(PAGE, default_timeout=30).run()
+    studio = _open_pro_studio(30)
     assert studio.selectbox(key="sub_preset").value == "default"
 
     # Picking white_box preset syncs background box and colors; tweaking size/position works.

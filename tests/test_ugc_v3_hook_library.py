@@ -153,6 +153,8 @@ def test_webui_iaa_presets_and_advanced_service_toggle(tmp_path, monkeypatch):
 
     page = AppTest.from_file(PAGE, default_timeout=30).run()
     assert not page.exception
+    page.button(key="choose_pro_mode").click().run()
+    assert not page.exception
 
     # Default sidebar hides image and i2v behind advanced toggle.
     service_box = page.selectbox(key="service")

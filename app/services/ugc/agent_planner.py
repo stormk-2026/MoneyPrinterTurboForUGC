@@ -83,6 +83,8 @@ class AgentPlan(BaseModel):
     layout_mode: LayoutMode = "hook_then_demo"
     actor_id: str | None = None
     actor_display_name: str = ""
+    talking_actor_resolution: Literal["480p", "720p"] = "480p"
+    talking_actor_duration_sec: Literal[4, 5, 6] = 4
     batch_count: int = Field(default=1, ge=1, le=5)
     subtitle_preset: SubtitlePreset = "default"
     bgm_enabled: bool = True
@@ -206,11 +208,16 @@ def _resolve_actor_choice(
 
 
 def _build_cost_warning(
-    strategy: AgentStrategy, hook_mode: HookMode, batch_count: int
+    strategy: AgentStrategy,
+    hook_mode: HookMode,
+    batch_count: int,
+    resolution: Literal["480p", "720p"] = "480p",
+    duration_sec: Literal[4, 5, 6] = 4,
 ) -> str:
     if hook_mode == "ai_talking_actor":
         return (
-            f"将调用小云雀生成 {batch_count} 段 4 秒真人开口视频（会消耗小云雀积分，已默认开启 480p 与前段原声对口型）。"
+            f"将使用已接入的小云雀 Seedance 2.0（{resolution} · {duration_sec} 秒开口）"
+            f"+ Kimi + 豆包语音生成 {batch_count} 条，演员、配音音色与字幕风格自动轮换。"
         )
     if hook_mode == "local_clips":
         return f"0 生视频积分（复用本地 4 秒情绪母片生成 {batch_count} 条去重成片，仅消耗少量文案 LLM 与配音额度）。"
@@ -227,6 +234,10 @@ def plan_ugc_from_chat(
     saved_products: list[ProductProfile] | None = None,
     selected_product: ProductProfile | None = None,
     adapter: ScriptAdapter | None = None,
+    simple_mode: bool = False,
+    preferred_resolution: Literal["480p", "720p"] = "480p",
+    preferred_duration_sec: Literal[4, 5, 6] = 4,
+    preferred_batch_count: int | None = None,
 ) -> AgentPlan:
     """Turn a natural-language request into a verified UGC production plan."""
     msg = user_message.strip()
@@ -239,32 +250,54 @@ def plan_ugc_from_chat(
     counts = hook_counts or {"frustrated": 0, "surprised": 0, "casual": 0, "general": 0, "total": 0}
     products = saved_products if saved_products is not None else list_product_profiles()
 
-    system_prompt = (
-        "You are UGC Studio Agent (v0.1.0), an overseas IAA/IAP mobile app UGC creative producer. "
-        "Help non-technical operators turn plain Chinese or English requests into an executable video plan. "
-        "Decide every parameter intelligently:\n"
-        "- strategy: 'fast_test' (zero video credits, great for testing hooks/scripts in batches of 2-5) "
-        "OR 'hero_lipsync' (4-second talking-actor lip-sync via Xiaoyunque, best for 1-2 hero creatives). "
-        "Default to 'fast_test' when the user asks to save cost, test creatives, or make 3+ batch variants; "
-        "use 'hero_lipsync' when the user mentions 真人开口 / 对口型 / 精修 / 爆款精修 / 演员说话.\n"
-        "- hook_mode: if strategy=='hero_lipsync' use 'ai_talking_actor'. "
-        "If strategy=='fast_test', use 'local_clips' if hook_counts.total > 0, else 'ai_image_handheld'.\n"
-        "- subtitle_preset: when batch_count > 1 and user didn't specify one fixed style, ALWAYS choose 'auto_rotate' "
-        "(so batch ads look distinct). Allowed presets: default, auto_rotate, tiktok_yellow, neon_green, coral_pop, dark_box, white_box.\n"
-        "- language: one of en, es, pt, de, fr, ja (infer from target country/market; default en for US/global).\n"
-        "- pain_point & selling_points (1-4 concrete visual demo bullets): write in idiomatic native TikTok spoken style "
-        "in the target language (NO corporate clichés like 'In today's digital age', 'Are you tired of', 'Discover the ultimate', "
-        "or fake claims like '100% guaranteed').\n"
-        "- pain_point_zh & selling_points_zh: clear Simplified Chinese translations so Chinese operators can verify every word.\n"
-        "- actor_id: match an actor from available_actors if user specifies gender/ethnicity/name; otherwise null for auto.\n"
-        "- ready_to_generate: false ONLY if no product name AND no product description can be inferred from the message, "
-        "selected_product, saved_products, or current_plan (in that case ask ONE short question in reply_zh).\n"
-        "- If current_plan is provided, treat user_message as an incremental edit and preserve all unspecified fields.\n"
-        "Output ONLY one valid JSON object with keys: "
-        "reply_zh, ready_to_generate, product_name, pain_point, pain_point_zh, selling_points, selling_points_zh, "
-        "language, strategy, hook_mode, hook_emotion, layout_mode, actor_id, batch_count, subtitle_preset, "
-        "bgm_enabled, subtitle_enabled."
-    )
+    if simple_mode:
+        system_prompt = (
+            "You are UGC Studio Beginner Assistant for overseas mobile app UGC videos. "
+            "Turn the user's plain Chinese or English App introduction into an idiomatic short-video brief. "
+            "Rules:\n"
+            "- Keep execution simple and fixed: strategy='hero_lipsync', hook_mode='ai_talking_actor', "
+            "layout_mode='hook_then_demo', subtitle_preset='auto_rotate'.\n"
+            "- language: default 'en' (US English) unless the user explicitly asks for es/pt/de/fr/ja.\n"
+            "- product_name: extract the App name from the message (if unnamed, create a clean short product label from the app type).\n"
+            "- pain_point & selling_points (2-4 concrete visual demo bullets): write in authentic native TikTok spoken style "
+            "in the target language (NO clichés like 'In today's digital age', 'Are you tired of', 'Discover the ultimate', "
+            "or fake claims like '100% guaranteed').\n"
+            "- pain_point_zh & selling_points_zh: clear Simplified Chinese translations so beginners can verify meaning.\n"
+            "- actor_id: keep null for automatic actor & voice rotation unless the user explicitly names a specific actor from available_actors.\n"
+            "- ready_to_generate: false ONLY if the message contains no clue at all about what the app does (ask ONE short question in reply_zh).\n"
+            "- If current_plan is provided, treat user_message as an edit and keep unspecified fields.\n"
+            "Output ONLY one valid JSON object with keys: "
+            "reply_zh, ready_to_generate, product_name, pain_point, pain_point_zh, selling_points, selling_points_zh, "
+            "language, strategy, hook_mode, hook_emotion, layout_mode, actor_id, batch_count, subtitle_preset, "
+            "bgm_enabled, subtitle_enabled."
+        )
+    else:
+        system_prompt = (
+            "You are UGC Studio Agent (v0.1.0), an overseas IAA/IAP mobile app UGC creative producer. "
+            "Help non-technical operators turn plain Chinese or English requests into an executable video plan. "
+            "Decide every parameter intelligently:\n"
+            "- strategy: 'fast_test' (zero video credits, great for testing hooks/scripts in batches of 2-5) "
+            "OR 'hero_lipsync' (4-second talking-actor lip-sync via Xiaoyunque, best for 1-2 hero creatives). "
+            "Default to 'fast_test' when the user asks to save cost, test creatives, or make 3+ batch variants; "
+            "use 'hero_lipsync' when the user mentions 真人开口 / 对口型 / 精修 / 爆款精修 / 演员说话.\n"
+            "- hook_mode: if strategy=='hero_lipsync' use 'ai_talking_actor'. "
+            "If strategy=='fast_test', use 'local_clips' if hook_counts.total > 0, else 'ai_image_handheld'.\n"
+            "- subtitle_preset: when batch_count > 1 and user didn't specify one fixed style, ALWAYS choose 'auto_rotate' "
+            "(so batch ads look distinct). Allowed presets: default, auto_rotate, tiktok_yellow, neon_green, coral_pop, dark_box, white_box.\n"
+            "- language: one of en, es, pt, de, fr, ja (infer from target country/market; default en for US/global).\n"
+            "- pain_point & selling_points (1-4 concrete visual demo bullets): write in idiomatic native TikTok spoken style "
+            "in the target language (NO corporate clichés like 'In today's digital age', 'Are you tired of', 'Discover the ultimate', "
+            "or fake claims like '100% guaranteed').\n"
+            "- pain_point_zh & selling_points_zh: clear Simplified Chinese translations so Chinese operators can verify every word.\n"
+            "- actor_id: match an actor from available_actors if user specifies gender/ethnicity/name; otherwise null for auto.\n"
+            "- ready_to_generate: false ONLY if no product name AND no product description can be inferred from the message, "
+            "selected_product, saved_products, or current_plan (in that case ask ONE short question in reply_zh).\n"
+            "- If current_plan is provided, treat user_message as an incremental edit and preserve all unspecified fields.\n"
+            "Output ONLY one valid JSON object with keys: "
+            "reply_zh, ready_to_generate, product_name, pain_point, pain_point_zh, selling_points, selling_points_zh, "
+            "language, strategy, hook_mode, hook_emotion, layout_mode, actor_id, batch_count, subtitle_preset, "
+            "bgm_enabled, subtitle_enabled."
+        )
 
     context = {
         "available_actors": [
@@ -353,37 +386,58 @@ def plan_ugc_from_chat(
             if lang not in _VALID_LANGUAGES:
                 lang = selected_product.default_language if selected_product else "en"
 
-            strategy: AgentStrategy = (
-                "hero_lipsync"
-                if str(data.get("strategy", "")).strip() == "hero_lipsync"
-                or str(data.get("hook_mode", "")).strip() == "ai_talking_actor"
-                else "fast_test"
-            )
-            raw_hook = str(data.get("hook_mode", "")).strip()
-            if strategy == "hero_lipsync":
-                hook_mode: HookMode = "ai_talking_actor"
-            elif raw_hook in {"local_clips", "ai_image_handheld", "external_i2v"}:
-                hook_mode = raw_hook  # type: ignore[assignment]
-            else:
-                hook_mode = "local_clips" if counts.get("total", 0) > 0 else "ai_image_handheld"
-
-            emotion = str(data.get("hook_emotion", "auto")).strip().lower()
-            if emotion not in _VALID_EMOTIONS:
+            if simple_mode:
+                strategy = "hero_lipsync"
+                hook_mode = "ai_talking_actor"
                 emotion = "auto"
-
-            layout = str(data.get("layout_mode", "hook_then_demo")).strip()
-            if layout not in _VALID_LAYOUTS:
                 layout = "hook_then_demo"
+                batch = (
+                    max(1, min(5, int(preferred_batch_count)))
+                    if preferred_batch_count is not None
+                    else 1
+                )
+                sub_preset = "auto_rotate"
+            else:
+                strategy = (
+                    "hero_lipsync"
+                    if str(data.get("strategy", "")).strip() == "hero_lipsync"
+                    or str(data.get("hook_mode", "")).strip() == "ai_talking_actor"
+                    else "fast_test"
+                )
+                raw_hook = str(data.get("hook_mode", "")).strip()
+                if strategy == "hero_lipsync":
+                    hook_mode = "ai_talking_actor"
+                elif raw_hook in {"local_clips", "ai_image_handheld", "external_i2v"}:
+                    hook_mode = raw_hook  # type: ignore[assignment]
+                else:
+                    hook_mode = "local_clips" if counts.get("total", 0) > 0 else "ai_image_handheld"
 
-            try:
-                batch = int(data.get("batch_count", 1))
-            except (TypeError, ValueError):
-                batch = 1
-            batch = max(1, min(5, batch))
+                emotion = str(data.get("hook_emotion", "auto")).strip().lower()
+                if emotion not in _VALID_EMOTIONS:
+                    emotion = "auto"
 
-            sub_preset = str(data.get("subtitle_preset", "")).strip()
-            if sub_preset not in _VALID_SUBTITLE_PRESETS:
-                sub_preset = "auto_rotate" if batch > 1 else "default"
+                layout = str(data.get("layout_mode", "hook_then_demo")).strip()
+                if layout not in _VALID_LAYOUTS:
+                    layout = "hook_then_demo"
+
+                try:
+                    batch = int(data.get("batch_count", 1))
+                except (TypeError, ValueError):
+                    batch = 1
+                if preferred_batch_count is not None:
+                    batch = int(preferred_batch_count)
+                batch = max(1, min(5, batch))
+
+                sub_preset = str(data.get("subtitle_preset", "")).strip()
+                if sub_preset not in _VALID_SUBTITLE_PRESETS:
+                    sub_preset = "auto_rotate" if batch > 1 else "default"
+
+            res_val: Literal["480p", "720p"] = (
+                "720p" if preferred_resolution == "720p" else "480p"
+            )
+            dur_val: Literal[4, 5, 6] = (
+                preferred_duration_sec if preferred_duration_sec in (4, 5, 6) else 4
+            )
 
             actor_id, actor_name = _resolve_actor_choice(data.get("actor_id"), actors)
             pain_zh = " ".join(str(data.get("pain_point_zh", "")).split()).strip()
@@ -414,11 +468,15 @@ def plan_ugc_from_chat(
                 layout_mode=layout,  # type: ignore[arg-type]
                 actor_id=actor_id,
                 actor_display_name=actor_name,
+                talking_actor_resolution=res_val,
+                talking_actor_duration_sec=dur_val,
                 batch_count=batch,
                 subtitle_preset=sub_preset,  # type: ignore[arg-type]
                 bgm_enabled=bool(data.get("bgm_enabled", True)),
                 subtitle_enabled=bool(data.get("subtitle_enabled", True)),
-                cost_warning_zh=_build_cost_warning(strategy, hook_mode, batch),
+                cost_warning_zh=_build_cost_warning(
+                    strategy, hook_mode, batch, res_val, dur_val
+                ),
             )
         except (ValueError, TypeError) as exc:
             last_error = str(exc)
@@ -433,9 +491,22 @@ def plan_ugc_from_chat(
     raise RuntimeError(f"AI 方案规划失败：{last_error}")
 
 
-def plan_to_request_options(plan: AgentPlan) -> dict:
+def plan_to_request_options(
+    plan: AgentPlan,
+    *,
+    resolution_override: Literal["480p", "720p"] | None = None,
+    duration_override: Literal[4, 5, 6] | None = None,
+    batch_override: int | None = None,
+) -> dict:
     """Convert an approved AgentPlan into UGCTaskRequest keyword arguments."""
-    return {
+    res = resolution_override or plan.talking_actor_resolution
+    dur: Literal[4, 5, 6] = (
+        duration_override
+        if duration_override in (4, 5, 6)
+        else plan.talking_actor_duration_sec
+    )
+    batch = max(1, min(5, int(batch_override))) if batch_override is not None else plan.batch_count
+    options: dict = {
         "product_name": plan.product_name,
         "pain_point": plan.pain_point,
         "selling_points": list(plan.selling_points[:5]),
@@ -444,9 +515,13 @@ def plan_to_request_options(plan: AgentPlan) -> dict:
         "hook_emotion": plan.hook_emotion,
         "layout_mode": plan.layout_mode,
         "actor_id": plan.actor_id,
-        "batch_count": plan.batch_count,
+        "batch_count": batch,
         "bgm_enabled": plan.bgm_enabled,
         "subtitle_enabled": plan.subtitle_enabled,
         "subtitle_style": SubtitleStyle(preset=plan.subtitle_preset),
         "dry_run": False,
     }
+    if plan.hook_mode == "ai_talking_actor":
+        options["talking_actor_resolution"] = res
+        options["talking_actor_duration_sec"] = dur
+    return options

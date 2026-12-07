@@ -160,7 +160,52 @@ def test_plan_ugc_from_chat_retries_banned_phrase_and_handles_hero_lipsync(
     assert plan.strategy == "hero_lipsync"
     assert plan.hook_mode == "ai_talking_actor"
     assert plan.subtitle_preset == "neon_green"
-    assert "消耗小云雀积分" in plan.cost_warning_zh
+    assert "Seedance 2.0" in plan.cost_warning_zh
+
+
+def test_plan_ugc_simple_mode_forces_seedance_resolution_and_auto_rotate(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("MPT_HOME", str(tmp_path))
+    raw = json.dumps(
+        {
+            "reply_zh": "已为你整理好 TalkMaker 的口播痛点与卖点。",
+            "ready_to_generate": True,
+            "product_name": "TalkMaker",
+            "pain_point": "My AI chatbot forgot our whole story again.",
+            "pain_point_zh": "我的 AI 聊天角色又把我们的故事忘光了。",
+            "selling_points": ["Remembers your OC lore", "Characters post live updates"],
+            "selling_points_zh": ["长期记住原创设定", "角色会发动态"],
+            "language": "en",
+            "strategy": "fast_test",
+            "hook_mode": "local_clips",
+            "batch_count": 5,
+            "subtitle_preset": "default",
+        },
+        ensure_ascii=False,
+    )
+    plan = plan_ugc_from_chat(
+        "一款叫 TalkMaker 的 AI 聊天 App，不失忆，能发动态",
+        adapter=_FakeAdapter(raw),
+        simple_mode=True,
+        preferred_resolution="720p",
+        preferred_duration_sec=6,
+        preferred_batch_count=2,
+    )
+    assert plan.hook_mode == "ai_talking_actor"
+    assert plan.layout_mode == "hook_then_demo"
+    assert plan.subtitle_preset == "auto_rotate"
+    assert plan.talking_actor_resolution == "720p"
+    assert plan.talking_actor_duration_sec == 6
+    assert plan.batch_count == 2
+    assert plan.actor_id is None
+    opts = plan_to_request_options(plan)
+    req = UGCTaskRequest(**opts, product_clips=["demo.mp4"])
+    assert req.talking_actor_resolution == "720p"
+    assert req.talking_actor_duration_sec == 6
+    assert req.hook_mode == "ai_talking_actor"
+    assert req.subtitle_style.preset == "auto_rotate"
+    assert req.batch_count == 2
 
 
 def test_plan_ugc_from_chat_asks_clarifying_question_when_missing_product(
@@ -186,7 +231,7 @@ def test_webui_agent_mode_plan_sync_save_and_generate(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
 
     mocked_plan = AgentPlan(
-        reply_zh="已按极速测款为你配好 3 条英语去重方案，请确认下方参数。",
+        reply_zh="已为你整理好 TalkMaker 的英语口播文案，核对后直接点确认生成。",
         ready_to_generate=True,
         product_name="TalkMaker",
         pain_point="My AI chatbot forgot my lore again.",
@@ -194,19 +239,24 @@ def test_webui_agent_mode_plan_sync_save_and_generate(tmp_path, monkeypatch):
         selling_points=["Remembers OC backstory", "Instant fake text stories"],
         selling_points_zh=["记住角色设定", "一键假聊天故事"],
         language="en",
-        strategy="fast_test",
-        hook_mode="local_clips",
-        hook_emotion="frustrated",
+        strategy="hero_lipsync",
+        hook_mode="ai_talking_actor",
+        hook_emotion="auto",
         layout_mode="hook_then_demo",
-        batch_count=3,
+        talking_actor_resolution="720p",
+        batch_count=2,
         subtitle_preset="auto_rotate",
-        cost_warning_zh="0 生视频积分（复用本地母片）。",
+        cost_warning_zh="将使用已接入的小云雀 Seedance 2.0（720p）生成 2 条。",
     )
 
     captured_requests: list[UGCTaskRequest] = []
 
     def fake_planner(msg, **kwargs):
         assert "TalkMaker" in msg
+        assert kwargs.get("simple_mode") is True
+        assert kwargs.get("preferred_resolution") == "720p"
+        assert kwargs.get("preferred_duration_sec") == 6
+        assert kwargs.get("preferred_batch_count") == 2
         return mocked_plan
 
     def fake_run(self, request, *, task_id, on_progress):
@@ -216,12 +266,29 @@ def test_webui_agent_mode_plan_sync_save_and_generate(tmp_path, monkeypatch):
     monkeypatch.setattr("app.services.ugc.agent_planner.plan_ugc_from_chat", fake_planner)
     monkeypatch.setattr(UGCPipeline, "run", fake_run)
 
+    # 0) Landing screen asks Beginner vs Pro Mode and hides sidebar.
     page = AppTest.from_file(PAGE, default_timeout=30).run()
     assert not page.exception
+    assert any(b.key == "choose_beginner_mode" for b in page.button)
+    assert any(b.key == "choose_pro_mode" for b in page.button)
+    assert len(page.sidebar.selectbox) == 0
 
-    # 1) Send plain Chinese chat prompt -> confirmation card renders.
+    # Enter Beginner Mode -> sidebar stays completely hidden, zero starter clutter.
+    page.button(key="choose_beginner_mode").click().run()
+    assert not page.exception
+    assert len(page.sidebar.selectbox) == 0
+    assert len(page.sidebar.button) == 0
+    assert all(
+        b.key not in {"starter_fast", "starter_hero", "starter_es"} for b in page.button
+    )
+    assert all(s.key != "agent_product_select" for s in page.selectbox)
+
+    # 1) Pick 720p, 6s hook & 2 videos + enter plain App intro -> confirmation card renders.
+    page.segmented_control(key="beginner_resolution").set_value("720p")
+    page.segmented_control(key="beginner_hook_duration").set_value(6)
+    page.segmented_control(key="beginner_batch").set_value(2)
     page.text_area(key="agent_prompt_input").set_value(
-        "给 TalkMaker 做 3 条美国 TikTok 省钱测款视频"
+        "一款叫 TalkMaker 的免费 AI 角色聊天 App，不失忆还能发动态"
     )
     page.button(key="agent_send").click().run()
     assert not page.exception and not page.error
@@ -232,25 +299,133 @@ def test_webui_agent_mode_plan_sync_save_and_generate(tmp_path, monkeypatch):
     page.button(key="agent_confirm_generate").click().run()
     assert any("上传 1–3 个 MP4" in e.value for e in page.error)
 
-    # 3) Save product card works.
-    page.button(key="agent_save_product").click().run()
-    assert not page.exception
-    assert any(p.product_name == "TalkMaker" for p in list_product_profiles())
-
-    # 4) Sync into Pro Form populates Tab 2 widgets cleanly.
-    page.button(key="agent_apply_to_form").click().run()
-    assert not page.exception and not page.error
-    assert page.text_input(key="product_name_input").value == "TalkMaker"
-    assert page.text_input(key="pain_point_input").value == "My AI chatbot forgot my lore again."
-    assert page.slider(key="batch").value == 3
-    assert page.selectbox(key="sub_preset").value == "auto_rotate"
-
-    # 5) Upload recording and click confirm generate -> runs UGCPipeline with planned options.
+    # 3) Upload recording and click confirm generate -> runs UGCPipeline with 720p + auto_rotate.
     page.file_uploader(key="agent_clips_upload").upload("rec.mp4", b"fake-mp4", "video/mp4")
     page.button(key="agent_confirm_generate").click().run()
     assert not page.exception and not page.error
     assert len(captured_requests) == 1
     assert captured_requests[0].product_name == "TalkMaker"
-    assert captured_requests[0].batch_count == 3
+    assert captured_requests[0].batch_count == 2
+    assert captured_requests[0].talking_actor_resolution == "720p"
+    assert captured_requests[0].talking_actor_duration_sec == 6
     assert captured_requests[0].subtitle_style.preset == "auto_rotate"
-    assert captured_requests[0].hook_mode == "local_clips"
+    assert captured_requests[0].hook_mode == "ai_talking_actor"
+
+    # 4) Clicking "转到专业模式微调" switches to Pro Mode and populates form cleanly.
+    page.button(key="agent_apply_to_form").click().run()
+    assert not page.exception and not page.error
+    assert page.session_state["ui_mode"] == "pro"
+    assert page.text_input(key="product_name_input").value == "TalkMaker"
+    assert page.text_input(key="pain_point_input").value == "My AI chatbot forgot my lore again."
+    assert page.number_input(key="talking_duration").value == 6
+    assert page.number_input(key="body_duration").value == 12
+    assert "经典 6+12" in page.segmented_control(key="layout").options
+    page.number_input(key="body_duration").set_value(18).run()
+    assert "经典 6+18" in page.segmented_control(key="layout").options
+    assert page.slider(key="batch").value == 2
+    assert page.selectbox(key="sub_preset").value == "auto_rotate"
+
+
+def test_pipeline_resolution_override_and_actor_voice_binding(tmp_path, monkeypatch):
+    from PIL import Image
+
+    from app.services.ugc import pipeline, tts_align
+    from app.services.ugc.actors import save_custom_actor, update_actor_profile
+    from app.services.ugc.media import ffmpeg
+    from app.services.ugc.script_gen import generate_script
+    from app.services.ugc.settings import Settings
+
+    monkeypatch.setenv("MPT_HOME", str(tmp_path))
+    fake_cli = tmp_path / "pippit-tool-cli"
+    fake_cli.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_cli.chmod(0o755)
+
+    clip = tmp_path / "sample.mp4"
+    ffmpeg("-f", "lavfi", "-i", "color=blue:s=90x160:r=30:d=0.3", clip)
+    img_path = tmp_path / "face.png"
+    Image.new("RGB", (90, 160), "teal").save(img_path, format="PNG")
+    actor = save_custom_actor("Leo", "face.png", img_path.read_bytes(), actor_id="leo")
+    updated = update_actor_profile(
+        actor.profile.actor_id, default_voice="en-US-AndrewMultilingualNeural", gender="male"
+    )
+    assert updated.profile.default_voice == "en-US-AndrewMultilingualNeural"
+    assert updated.profile.gender == "male"
+
+    config = Settings(
+        talking_actor={
+            "provider": "xyq_cli",
+            "endpoint": str(fake_cli),
+            "api_key": "xyq-key",
+            "model": "Seedance_2.0_mini",
+            "resolution": "480p",
+        }
+    )
+    monkeypatch.setattr(pipeline, "load_settings", lambda: config)
+    seed_req = UGCTaskRequest(
+        product_name="TalkMaker",
+        pain_point="Forgot my lore again.",
+        hook_mode="ai_talking_actor",
+        layout_mode="hook_then_demo",
+        talking_actor_duration_sec=6,
+        body_duration_sec=18,
+        product_clips=[str(clip)],
+        dry_run=True,
+    )
+    script = generate_script(seed_req)
+    assert len(script.hook_text.split()) >= 12
+    assert len(script.body_text.split()) >= 28
+    monkeypatch.setattr(pipeline, "generate_script", lambda req, **kw: script)
+
+    seen_voices: list[str] = []
+
+    async def fake_edge(text, selected_voice, rate, path):
+        seen_voices.append(selected_voice)
+        seconds = 0.3 if text == script.hook_text else 0.5
+        ffmpeg("-f", "lavfi", "-i", f"sine=duration={seconds}", path)
+        return []
+
+    monkeypatch.setattr(tts_align, "_edge", fake_edge)
+    monkeypatch.setattr("app.services.ugc.talking_actor.XYQ_POLL_INTERVAL", 0)
+
+    seen_resolutions: list[str] = []
+    seen_durations: list[str] = []
+
+    class DummyProc:
+        def __init__(self, stdout):
+            self.returncode = 0
+            self.stdout = stdout
+            self.stderr = ""
+
+    def fake_exec(cmd, env=None, timeout=None):
+        if cmd[1] == "generate-video":
+            seen_resolutions.append(cmd[cmd.index("--resolution") + 1])
+            seen_durations.append(cmd[cmd.index("--duration") + 1])
+            return DummyProc(json.dumps({"thread_id": "t1", "run_id": "r1"}))
+        dl = Path(cmd[cmd.index("--download-dir") + 1])
+        out = dl / "out.mp4"
+        out.write_bytes(clip.read_bytes())
+        return DummyProc(json.dumps({"completed": True, "videos": [{"output_path": str(out)}]}))
+
+    monkeypatch.setattr("app.services.ugc.talking_actor._exec_subprocess", fake_exec)
+
+    req = UGCTaskRequest(
+        product_name="TalkMaker",
+        pain_point="Forgot my lore again.",
+        hook_mode="ai_talking_actor",
+        layout_mode="hook_then_demo",
+        talking_actor_resolution="720p",
+        talking_actor_duration_sec=6,
+        product_clips=[str(clip)],
+        bgm_enabled=False,
+        subtitle_enabled=False,
+    )
+    res = pipeline.UGCPipeline().run(req)
+    assert res.status == "completed", res.error
+    assert seen_resolutions == ["720p"]
+    assert seen_durations == ["6"]
+    assert seen_voices and all(v == "en-US-AndrewMultilingualNeural" for v in seen_voices)
+    report = json.loads(Path(res.cost_report_path).read_text(encoding="utf-8"))
+    assert report["variants"][0]["actor_name"] == "Leo"
+    assert report["variants"][0]["voice_name"] == "en-US-AndrewMultilingualNeural"
+    assert report["variants"][0]["talking_actor_resolution"] == "720p"
+    assert report["variants"][0]["talking_actor_duration_sec"] == 6

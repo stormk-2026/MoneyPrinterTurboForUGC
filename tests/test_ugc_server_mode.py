@@ -252,21 +252,26 @@ def test_webui_three_tier_rbac_and_live_revocation(tmp_path, monkeypatch):
     page = AppTest.from_file(PAGE, default_timeout=30).run()
     assert all(b.key != "generate" for b in page.button)
 
-    # Owner login
+    # Owner login -> mode chooser -> Pro mode sees API key settings + full RBAC panel.
     page.text_input(key="server_login_username").set_value("stormg")
     page.text_input(key="server_login_password").set_value("owner-pass")
     page.button(key="server_login_submit").click().run()
     assert not page.exception and not page.error
     assert page.session_state["ugc_auth_user"].role == "owner"
+    # Mode chooser hides sidebar completely until mode is picked.
+    assert len(page.sidebar.selectbox) == 0
+    page.button(key="choose_pro_mode").click().run()
+    assert not page.exception and not page.error
     assert any(s.key == "service" for s in page.sidebar.selectbox)
     assert any(b.key == "rbac_create_user_btn" for b in page.sidebar.button)
     assert all(b.key != "ugc_tasks" for b in page.sidebar.button)
 
-    # Boss (admin) login -> can manage own team/workspaces, CANNOT see API keys!
+    # Boss (admin) login -> Pro mode can manage own team/workspaces, CANNOT see API keys!
     page.button(key="server_logout").click().run()
     page.text_input(key="server_login_username").set_value("boss")
     page.text_input(key="server_login_password").set_value("boss-pass")
     page.button(key="server_login_submit").click().run()
+    page.button(key="choose_pro_mode").click().run()
     assert not page.exception and not page.error
     assert page.session_state["ugc_auth_user"].role == "admin"
     assert any(b.key == "rbac_create_user_btn" for b in page.sidebar.button)
@@ -274,14 +279,22 @@ def test_webui_three_tier_rbac_and_live_revocation(tmp_path, monkeypatch):
     assert all(s.key != "service" for s in page.sidebar.selectbox)
     assert all(b.key != "export_team_token" for b in page.sidebar.button)
 
-    # Member (alice) login -> generation only, NO API keys and NO RBAC panels.
+    # Member (alice) login -> Beginner Mode hides sidebar completely; Pro mode still hides admin/API!
     page.button(key="server_logout").click().run()
     page.text_input(key="server_login_username").set_value("alice")
     page.text_input(key="server_login_password").set_value("alice-pass")
     page.button(key="server_login_submit").click().run()
     assert not page.exception and not page.error
     assert page.session_state["ugc_auth_user"].role == "member"
+    page.button(key="choose_beginner_mode").click().run()
+    assert not page.exception and not page.error
     assert any(b.key == "agent_send" for b in page.button)
+    assert len(page.sidebar.selectbox) == 0
+    assert len(page.sidebar.button) == 0
+
+    # Switch to Pro Mode as member -> still NO API keys and NO RBAC panels.
+    page.button(key="switch_to_pro").click().run()
+    assert not page.exception and not page.error
     assert any(b.key == "generate" for b in page.button)
     assert all(s.key != "service" for s in page.sidebar.selectbox)
     assert all(b.key != "rbac_create_user_btn" for b in page.sidebar.button)

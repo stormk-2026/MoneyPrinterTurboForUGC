@@ -65,6 +65,49 @@ VOLCENGINE_VOICE_PRESETS = {
     "zh_female_vv_uranus_bigtts": "Vivi 2.0（中英多语种活泼女声）",
     "zh_female_yingyujiaoxue_uranus_bigtts": "Tina 2.0（中英双语自然女声）",
 }
+VOLCENGINE_V3_VOICE_PRESETS = {
+    "multi_female_dacey_v3_uranus_bigtts": "Dacey 3.0 · 女（温暖直爽小妹 · 阳光热情）",
+    "multi_female_allison_v3_uranus_bigtts": "Allison 3.0 · 女（情绪饱满 · 活泼女大）",
+    "multi_female_zendaya_p1_v3_uranus_bigtts": "Garrity 3.0 · 女（随性亲切姐姐 · 松弛活力）",
+    "multi_female_authoritative-british_v3_uranus_bigtts": "Charlotte 3.0 · 女（清亮利落 · 张力十足）",
+    "multi_female_authoritative-informative_v3_uranus_bigtts": "Margaret 3.0 · 女（温柔恳切大姐姐 · 娓娓道来）",
+    "multi_male_valentino_v3_uranus_bigtts": "Valentino 3.0 · 男（阳光开朗男生 · 热情感染力）",
+    "multi_male_tim_v3_uranus_bigtts": "Tim 3.0 · 男（温润干净儒雅青年 · 暖心）",
+    "multi_male_jamie_v3_uranus_bigtts": "Jamie 3.0 · 男（爽朗男声 · 真诚风趣有活力）",
+    "multi_male_brad_pitt_p1_v3_uranus_bigtts": "Ollerton 3.0 · 男（低沉沙哑 · 松弛自在男士）",
+}
+VOLCENGINE_V3_FEMALE_VOICES = (
+    "multi_female_dacey_v3_uranus_bigtts",
+    "multi_female_allison_v3_uranus_bigtts",
+    "multi_female_zendaya_p1_v3_uranus_bigtts",
+    "multi_female_authoritative-british_v3_uranus_bigtts",
+    "multi_female_authoritative-informative_v3_uranus_bigtts",
+)
+VOLCENGINE_V3_MALE_VOICES = (
+    "multi_male_valentino_v3_uranus_bigtts",
+    "multi_male_tim_v3_uranus_bigtts",
+    "multi_male_jamie_v3_uranus_bigtts",
+    "multi_male_brad_pitt_p1_v3_uranus_bigtts",
+)
+
+
+def volcengine_voice_presets_for_model(model: str) -> dict[str, str]:
+    """Return Seed-TTS 3.0 or 2.0 voice presets matching the configured model."""
+    if not model or "3.0" in model:
+        return VOLCENGINE_V3_VOICE_PRESETS
+    return VOLCENGINE_VOICE_PRESETS
+
+
+def pick_actor_fallback_voice(
+    tts_cfg: TTS, gender: str, rotation_slot: int = 0
+) -> str | None:
+    """Choose a gender-matched voice from the built-in Doubao 3.0 pool when an actor has no bound voice."""
+    if tts_cfg.provider == "volcengine" and ("3.0" in (tts_cfg.model or "")):
+        if gender == "male":
+            return VOLCENGINE_V3_MALE_VOICES[rotation_slot % len(VOLCENGINE_V3_MALE_VOICES)]
+        if gender == "female":
+            return VOLCENGINE_V3_FEMALE_VOICES[rotation_slot % len(VOLCENGINE_V3_FEMALE_VOICES)]
+    return None
 PREVIEW_SAMPLES = {
     "en": "Wait, why did nobody tell me about this app sooner? It literally saved me hours.",
     "es": "Espera, ¿por qué nadie me habló antes de esta app? Me ahorró horas.",
@@ -232,6 +275,8 @@ def _select_voice(
     if tts_cfg.provider == "openai":
         return "coral"
     if tts_cfg.provider == "volcengine":
+        if "3.0" in (tts_cfg.model or ""):
+            return "multi_female_dacey_v3_uranus_bigtts"
         return "en_female_stokie_uranus_bigtts"
     if tts_cfg.provider == "elevenlabs":
         return "21m00Tcm4TlvDq8ikWAM"  # Rachel (classic US English)
