@@ -22,6 +22,7 @@ from app.services.ugc.actors import (
 )
 from app.services.ugc.agent_planner import (
     AgentPlan,
+    list_product_profiles,
     plan_to_request_options,
     plan_ugc_from_chat,
 )
@@ -200,6 +201,8 @@ def _save_and_rerun(
 
 
 def _model_settings() -> None:
+    if server_mode_enabled() and not _can_manage_api_keys():
+        return
     try:
         saved = load_settings(use_env=False)
     except (OSError, ValueError):
@@ -680,7 +683,7 @@ def _model_settings() -> None:
                     f"{effective.provider} · {effective.voice or 'default'}",
                 )
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
-                st.error(f"试听失败：{exc}")
+                _service_error("试听", exc)
         if preview_data := st.session_state.get("tts_preview_audio"):
             st.caption(f"试听结果：{preview_data[1]}")
             st.audio(preview_data[0], format="audio/mp3")
@@ -694,6 +697,8 @@ _GENDER_LABELS = {
 
 
 def _load_actors_cached() -> dict:
+    if server_mode_enabled() and not _current_auth_user():
+        return {}
     if "actors" not in st.session_state:
         try:
             st.session_state["actors"] = {a.profile.actor_id: a for a in list_actors()}
@@ -703,6 +708,8 @@ def _load_actors_cached() -> dict:
 
 
 def _actor_library(actors) -> None:
+    if server_mode_enabled() and not _can_manage_api_keys():
+        return
     if notice := st.session_state.pop("actor_edit_notice", ""):
         st.success(notice)
     if actors:
@@ -804,7 +811,7 @@ def _actor_library(actors) -> None:
                         f"{actor.profile.display_name} · {target_voice or effective.voice or 'default'}",
                     )
                 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
-                    st.error(f"试听失败：{exc}")
+                    _service_error("试听", exc)
             if actor_preview := st.session_state.get("actor_voice_preview"):
                 st.caption(f"试听：{actor_preview[1]}")
                 st.audio(actor_preview[0], format="audio/mp3")
@@ -914,17 +921,56 @@ def _can_manage_api_keys() -> bool:
     return _local_tools()
 
 
-def _can_admin() -> bool:
-    if server_mode_enabled():
-        user = _current_auth_user()
-        return user is not None and user.role in ("owner", "admin")
-    return _local_tools()
+def _sync_server_scope(user: AuthUser) -> None:
+    selected = st.session_state.get("ugc_active_workspace", "")
+    if selected not in user.workspace_ids:
+        selected = "" if user.role == "owner" else next(iter(user.workspace_ids), "")
+    scope = (user.username, user.role, selected)
+    if st.session_state.get("ugc_scope") != scope:
+        # Drafts, uploads and rendered files belong to the previous principal / group.
+        for key in list(st.session_state):
+            if key not in ("ugc_auth_user", "ui_mode"):
+                del st.session_state[key]
+        st.session_state["ugc_scope"] = scope
+    st.session_state["ugc_active_workspace"] = selected
 
 
-def _active_workspace_id() -> str:
-    if not server_mode_enabled():
-        return ""
-    return str(st.session_state.get("ugc_active_workspace", "") or "")
+def _server_scope() -> tuple[str, str, str]:
+    """Recheck the principal and workspace before using a paid service or result."""
+    principal = _current_auth_user()
+    user = refresh_auth_user(principal) if principal and owner_configured() else None
+    workspace = st.session_state.get("ugc_active_workspace", "")
+    if user and (
+        workspace in user.workspace_ids
+        or (workspace == "" and (user.role == "owner" or not user.workspace_ids))
+    ):
+        scope = (user.username, user.role, workspace)
+        if st.session_state.get("ugc_scope") == scope:
+            return scope
+    raise PermissionError("账号或工作组权限已变更，请刷新页面。")
+
+
+def _select_workspace() -> None:
+    st.session_state["ugc_active_workspace"] = st.session_state["ugc_workspace_choice"]
+
+
+def _workspace_picker(user: AuthUser) -> None:
+    labels = {"": "全局共享空间"} if user.role == "owner" else {}
+    labels.update({ws.workspace_id: f"工作组 · {ws.name}" for ws in list_visible_workspaces(user)})
+    if labels:
+        selected = st.session_state["ugc_active_workspace"]
+        st.selectbox(
+            "当前工作组", list(labels), format_func=labels.get,
+            index=list(labels).index(selected) if selected in labels else 0,
+            key="ugc_workspace_choice", on_change=_select_workspace,
+        )
+
+
+def _service_error(action: str, error: Exception) -> None:
+    if server_mode_enabled() and not _can_manage_api_keys():
+        st.error(f"{action}失败，请联系工作台所有者检查服务配置。")
+    else:
+        st.error(f"{action}失败：{error}")
 
 
 def _open_directory(name: str) -> None:
@@ -983,6 +1029,8 @@ def _reveal_file(file_path: Path) -> None:
 
 
 def _hook_library_panel(actors: dict) -> None:
+    if server_mode_enabled() and not _can_manage_api_keys():
+        return
     counts = count_hook_clips()
     st.caption(
         f"当前母片：痛点 `{counts['frustrated']}` · 惊喜 `{counts['surprised']}` · "
@@ -1432,13 +1480,7 @@ def _rbac_management_panel(auth_user: AuthUser) -> None:
 
 
 def _sidebar() -> dict:
-    if "actors" not in st.session_state:
-        try:
-            st.session_state["actors"] = {a.profile.actor_id: a for a in list_actors()}
-        except (OSError, ValueError):
-            st.sidebar.error("无法读取演员目录。")
-            return {}
-    actors = st.session_state["actors"]
+    actors = _load_actors_cached()
     with st.sidebar:
         st.subheader("工作台管理")
         if server_mode_enabled():
@@ -1456,40 +1498,24 @@ def _sidebar() -> dict:
                 f"渲染并发 `{q['active']}/{q['limit']}`"
                 + (f"（排队 {q['waiting']}）" if q["waiting"] else "")
             )
-            visible_ws = list_visible_workspaces(auth_user)
-            if visible_ws:
-                ws_labels = {
-                    "": "全局共享空间",
-                    **{ws.workspace_id: f"工作组 · {ws.name}" for ws in visible_ws},
-                }
-                ws_keys = list(ws_labels) if auth_user.role == "owner" else [ws.workspace_id for ws in visible_ws]
-                if st.session_state.get("ugc_active_workspace") not in ws_keys:
-                    st.session_state["ugc_active_workspace"] = ws_keys[0]
-                st.selectbox(
-                    "当前工作组",
-                    ws_keys,
-                    format_func=ws_labels.get,
-                    key="ugc_active_workspace",
-                )
-            else:
-                st.session_state["ugc_active_workspace"] = ""
+            _workspace_picker(auth_user)
             if st.button("退出登录", key="server_logout", width="stretch", icon=":material/logout:"):
                 _logout_current_user()
-            if auth_user.role == "member":
+            if auth_user.role in ("owner", "admin"):
+                panel_title = (
+                    "人员与工作组管理（所有者）"
+                    if auth_user.role == "owner" else "我的工作组与团队成员"
+                )
+                with st.expander(panel_title, icon=":material/groups:"):
+                    _rbac_management_panel(auth_user)
+            if auth_user.role != "owner":
                 with st.expander("浏览可用演员形象", icon=":material/person:"):
                     _actor_library_readonly(actors)
                 counts = count_hook_clips()
                 st.caption(
-                    f"共享情绪母片：共 {counts['total']} 条（API 密钥与素材管理由管理员维护）。"
+                    f"共享情绪母片：共 {counts['total']} 条（共享素材由所有者维护）。"
                 )
                 return actors
-            panel_title = (
-                "人员与工作组管理（所有者）"
-                if auth_user.role == "owner"
-                else "我的工作组与团队成员"
-            )
-            with st.expander(panel_title, icon=":material/groups:"):
-                _rbac_management_panel(auth_user)
         elif not _local_tools():
             st.caption(
                 "在桌面版或绑定本机地址 127.0.0.1 的工作台中，可管理密钥、演员和本地目录。"
@@ -1529,6 +1555,10 @@ def _sidebar() -> dict:
 
 
 def _run(options: dict, files, portrait=None) -> UGCTaskResult:
+    scope = _server_scope() if server_mode_enabled() else None
+    if scope and options.get("actor_image_path") is not None:
+        raise ValueError("请通过本次上传照片选择临时演员。")
+    options = dict(options)
     pipeline = UGCPipeline()
     waiting_hint = (
         "当前有其他同事正在渲染，正在排队等待空闲槽位…"
@@ -1562,19 +1592,53 @@ def _run(options: dict, files, portrait=None) -> UGCTaskResult:
         progress.empty()
         shutil.rmtree(folder)
         raise
-    result = pipeline.run(request, task_id=folder.name, on_progress=update)
-    progress.empty()
+    try:
+        result = pipeline.run(request, task_id=folder.name, on_progress=update)
+    finally:
+        progress.empty()
+    if scope:
+        if _server_scope() != scope or result.task_id != folder.name:
+            raise PermissionError("任务访问权限已变更。")
+        st.session_state["ugc_result_owner"] = (scope, folder.name)
     return result
 
 
+def _private_video(path: Path, task_id: str, index: int) -> None:
+    # Streamlit's normal media URLs are bearer links. Deliver a selected MP4 over
+    # this authenticated WebSocket instead. The filename and index are server-generated.
+    if not st.button("预览并下载 MP4", key=f"private_video_{task_id}_{index}", width="stretch"):
+        return
+    payload = base64.b64encode(path.read_bytes()).decode("ascii")
+    st.iframe(
+        "<style>body{margin:0;font:16px sans-serif}video{width:100%;max-height:420px}"
+        "a{display:block;padding:8px;color:#8470ff}</style>"
+        f'<video controls playsinline src="data:video/mp4;base64,{payload}"></video>'
+        f'<a download="UGC_Studio_{task_id[:6]}_variant_{index}.mp4">下载 MP4</a>'
+        "<script>document.querySelector('a').href=document.querySelector('video').src</script>",
+        alt="成片预览与下载",
+    )
+
+
 def _results(result: UGCTaskResult, dry_run: bool = False) -> None:
+    task_folder = None
+    if server_mode_enabled():
+        try:
+            scope = _server_scope()
+            if st.session_state.get("ugc_result_owner") != (scope, result.task_id):
+                return
+            task_folder = UGCPipeline().task_directory(result.task_id)
+        except (PermissionError, ValueError):
+            return
     st.subheader("最近一次生成")
     report = {}
     if result.cost_report_path:
+        ledger = task_folder / "cost_report.json" if task_folder else Path(result.cost_report_path)
         try:
-            report = json.loads(
-                Path(result.cost_report_path).read_text(encoding="utf-8")
-            )
+            if not ledger.is_symlink():
+                report = json.loads(ledger.read_text(encoding="utf-8"))
+                if task_folder:
+                    # The embedded pipeline result contains absolute server paths.
+                    report.pop("result", None)
         except (OSError, ValueError):
             st.warning("成本报告已移动、损坏或删除。")
     layout = _LAYOUTS.get(report.get("layout_mode"), "")
@@ -1585,7 +1649,8 @@ def _results(result: UGCTaskResult, dry_run: bool = False) -> None:
     )
     if result.status == "failed":
         st.error("任务中断，请检查录屏格式、配置或服务连接。")
-        st.text(result.error)
+        if not task_folder or _can_manage_api_keys():
+            st.text(result.error)
     if report.get("talking_actor_fallback"):
         st.warning(
             "本次未生成对口型，已使用反应片段或运镜图。真实模式请检查对口型网关与演员素材。"
@@ -1634,7 +1699,7 @@ def _results(result: UGCTaskResult, dry_run: bool = False) -> None:
                         result.task_id
                     ] = translated
                 except (ValueError, RuntimeError) as exc:
-                    st.error(f"翻译失败：{exc}")
+                    _service_error("翻译", exc)
             script_zh = st.session_state.get("ugc_script_zh", {}).get(result.task_id)
             if script_zh:
                 st.divider()
@@ -1657,11 +1722,14 @@ def _results(result: UGCTaskResult, dry_run: bool = False) -> None:
         for col, v in zip(cards, result.variants):
             with col:
                 st.markdown(f"**版本 {v.variant_index:02d}**")
-                path = Path(v.video_path)
-                if not path.is_file():
+                path = task_folder / f"variant_{v.variant_index}.mp4" if task_folder else Path(v.video_path)
+                if path.is_symlink() or not path.is_file():
                     st.warning("成片已移动或删除。")
                     continue
-                st.video(str(path))
+                if task_folder:
+                    _private_video(path, result.task_id, v.variant_index)
+                else:
+                    st.video(str(path))
                 native_note = ""
                 if v.native_audio_used:
                     native_note = "  \n前段音频：小云雀原声（对口型）"
@@ -1694,16 +1762,17 @@ def _results(result: UGCTaskResult, dry_run: bool = False) -> None:
                     f"MD5 `{v.file_md5[:8]}`  \n"
                     f"预估 USD {v.cost_usd_est:.5f}{actor_note}{res_note}{native_note}{sub_note}"
                 )
-                st.download_button(
-                    "下载 MP4",
-                    data=path.read_bytes(),
-                    file_name=f"UGC_Studio_{result.task_id[:6]}_{path.name}",
-                    mime="video/mp4",
-                    key=f"{result.task_id}_{v.variant_index}",
-                    on_click="ignore",
-                    width="stretch",
-                    icon=":material/download:",
-                )
+                if not task_folder:
+                    st.download_button(
+                        "下载 MP4",
+                        data=path.read_bytes(),
+                        file_name=f"UGC_Studio_{result.task_id[:6]}_{path.name}",
+                        mime="video/mp4",
+                        key=f"{result.task_id}_{v.variant_index}",
+                        on_click="ignore",
+                        width="stretch",
+                        icon=":material/download:",
+                    )
                 if _local_tools():
                     reveal_label = "在访达中显示视频" if sys.platform == "darwin" else "打开视频所在目录"
                     if st.button(
@@ -1716,7 +1785,10 @@ def _results(result: UGCTaskResult, dry_run: bool = False) -> None:
                             _reveal_file(path)
                         except (OSError, ValueError, subprocess.SubprocessError):
                             st.error("无法定位文件，请尝试从侧栏打开成品输出目录。")
-                if _can_admin() and v.clean_hook_path and Path(v.clean_hook_path).is_file():
+                clean_hook = task_folder / f"clean_hook_{v.variant_index}.mp4" if task_folder else (
+                    Path(v.clean_hook_path) if v.clean_hook_path else None
+                )
+                if _can_manage_api_keys() and clean_hook and not clean_hook.is_symlink() and clean_hook.is_file():
                     with st.expander("存本条真人开场到母片库", icon=":material/bookmark_add:"):
                         emotion_only = {tag: EMOTION_LABELS[tag] for tag in EMOTION_TAGS}
                         default_emo = "frustrated"
@@ -1741,7 +1813,7 @@ def _results(result: UGCTaskResult, dry_run: bool = False) -> None:
                         ):
                             try:
                                 saved_hook = save_hook_clip_from_path(
-                                    Path(v.clean_hook_path),
+                                    clean_hook,
                                     target_emo,
                                     label=f"{result.task_id[:6]}_v{v.variant_index}",
                                 )
@@ -1986,15 +2058,7 @@ def _subtitle_controls() -> SubtitleStyle:
 
 
 def _logout_current_user() -> None:
-    for key in (
-        "ugc_auth_user",
-        "ugc_active_workspace",
-        "ugc_last",
-        "ui_mode",
-        "agent_chat",
-        "agent_plan",
-    ):
-        st.session_state.pop(key, None)
+    st.session_state.clear()
     st.rerun()
 
 
@@ -2206,7 +2270,7 @@ def _agent_mode_panel(actors: dict) -> None:
             for a in actors.values()
             if not a.profile.default_voice
         ]
-        if _can_admin() and missing_voice:
+        if _can_manage_api_keys() and missing_voice:
             st.caption(
                 f"管理员提示：当前有 {len(missing_voice)} 位演员未单独绑定专属音色，"
                 "可在右上角「切到专业模式 → 真人演员库」里为男女演员分别设置豆包音色。"
@@ -2242,19 +2306,25 @@ def _agent_mode_panel(actors: dict) -> None:
                 for aid, a in actors.items()
             ]
             try:
+                scope = _server_scope() if server_mode_enabled() else None
                 with st.spinner("正在生成英文口播文案与中文对照…"):
                     plan = plan_ugc_from_chat(
                         user_msg,
                         history=chat_history,
                         current_plan=st.session_state.get("agent_plan"),
                         available_actors=actor_list,
+                        saved_products=list_product_profiles(scope[2]) if scope else None,
                         simple_mode=True,
                         preferred_resolution=chosen_res,  # type: ignore[arg-type]
                         preferred_duration_sec=int(chosen_dur),  # type: ignore[arg-type]
                         preferred_batch_count=int(chosen_batch),
                     )
+                if scope and scope != _server_scope():
+                    raise PermissionError("账号或工作组权限已变更，请刷新页面。")
+            except PermissionError as exc:
+                st.error(str(exc))
             except (ValueError, RuntimeError) as exc:
-                st.error(f"方案生成失败：{exc}")
+                _service_error("方案生成", exc)
             else:
                 chat_history = list(chat_history)
                 chat_history.append({"role": "user", "content": user_msg})
@@ -2331,6 +2401,8 @@ def _agent_mode_panel(actors: dict) -> None:
                             _run(options, agent_clips, None),
                             False,
                         )
+                    except PermissionError as exc:
+                        st.error(str(exc))
                     except ValueError:
                         st.error("请检查录屏文件和输入方案。")
                     except OSError:
@@ -2389,12 +2461,12 @@ def _render_server_login_gate() -> bool:
     if not server_mode_enabled():
         return True
     if existing := _current_auth_user():
-        refreshed = refresh_auth_user(existing)
+        refreshed = refresh_auth_user(existing) if owner_configured() else None
         if refreshed is not None:
             st.session_state["ugc_auth_user"] = refreshed
+            _sync_server_scope(refreshed)
             return True
-        st.session_state.pop("ugc_auth_user", None)
-        st.session_state.pop("ugc_active_workspace", None)
+        st.session_state.clear()
 
     icon_uri = _brand_icon_data_uri()
     _, center, _ = st.columns([1.2, 1.8, 1.2])
@@ -2629,6 +2701,8 @@ def main() -> None:
                     ):
                         st.session_state["ui_mode"] = "pro"
                         st.rerun()
+            if server_mode_enabled() and auth_user:
+                _workspace_picker(auth_user)
             _agent_mode_panel(actors)
             if "ugc_last" in st.session_state:
                 _results(*st.session_state["ugc_last"])
@@ -2702,7 +2776,7 @@ def main() -> None:
                 }
                 st.success("已自动填充痛点与卖点，并同步生成中文对照。")
             except (ValueError, RuntimeError) as exc:
-                st.error(f"AI 润色失败：{exc}")
+                _service_error("AI 润色", exc)
         pain = st.text_input(
             "一句话痛点",
             placeholder="My AI chatbots keep forgetting my lore and breaking character.",
@@ -2729,7 +2803,7 @@ def main() -> None:
                     )
                 st.session_state["brief_zh_preview"] = translated
             except (ValueError, RuntimeError) as exc:
-                st.error(f"翻译失败：{exc}")
+                _service_error("翻译", exc)
         if zh_preview := st.session_state.get("brief_zh_preview"):
             with st.container(border=True):
                 emo = zh_preview.get("recommended_emotion", "")
@@ -2880,7 +2954,7 @@ def main() -> None:
                     f"{effective.provider} · {actor_voice or effective.voice or 'default'}",
                 )
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
-                st.error(f"试听失败：{exc}")
+                _service_error("试听", exc)
         if preview_data := st.session_state.get("main_preview_audio"):
             st.caption(f"当前试听：{preview_data[1]}")
             st.audio(preview_data[0], format="audio/mp3")
@@ -2931,6 +3005,8 @@ def main() -> None:
                     _run(options, files, portrait),
                     False,
                 )
+            except PermissionError as exc:
+                st.error(str(exc))
             except ValueError:
                 st.error("请检查演员照片、文件名和输入内容。")
             except OSError:
