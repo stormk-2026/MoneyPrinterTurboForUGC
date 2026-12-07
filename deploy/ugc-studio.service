@@ -1,0 +1,31 @@
+[Unit]
+Description=UGC Studio Web Workbench (by stormg)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Adjust User and WorkingDirectory if installed elsewhere
+User=root
+WorkingDirectory=/opt/ugc-studio
+EnvironmentFile=/etc/ugc-studio.env
+ExecStart=/opt/ugc-studio/.venv/bin/python -m streamlit run webui/ugc_studio.py \
+  --server.address 127.0.0.1 \
+  --server.port 8501 \
+  --server.headless true \
+  --server.maxUploadSize 200 \
+  --server.enableCORS false \
+  --server.enableXsrfProtection true \
+  --browser.gatherUsageStats false \
+  --theme.base dark \
+  --theme.primaryColor #8B5CF6 \
+  --theme.backgroundColor #0B0F19 \
+  --theme.secondaryBackgroundColor #121826 \
+  --theme.textColor #F1F5F9
+Restart=always
+RestartSec=3
+Nice=5
+MemoryMax=2G
+
+[Install]
+WantedBy=multi-user.target

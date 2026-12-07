@@ -51,6 +51,8 @@ test_*.py
 /resource/ugc_presets/hooks/*
 !/resource/ugc_presets/actors/README.txt
 !/resource/ugc_presets/hooks/README.txt
+/resource/ugc_users.json
+/resource/ugc_products.json
 UGC_Studio_团队配置口令*.txt
 streamlit.log
 .coverage

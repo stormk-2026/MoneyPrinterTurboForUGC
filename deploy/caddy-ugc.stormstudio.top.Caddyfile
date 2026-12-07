@@ -1,0 +1,9 @@
+# Append this block to /etc/caddy/Caddyfile and run `sudo systemctl reload caddy`
+ugc.stormstudio.top {
+    reverse_proxy 127.0.0.1:8501 {
+        transport http {
+            read_timeout 600s
+            write_timeout 600s
+        }
+    }
+}

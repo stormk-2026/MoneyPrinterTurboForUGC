@@ -21,6 +21,12 @@ from .hook_library import infer_emotion
 from .hook_provider import get_hook_provider
 from .media import ffprobe, verify_output
 from .script_gen import generate_script
+from .server_runtime import (
+    prune_expired_tasks,
+    render_slot,
+    server_mode_enabled,
+    task_ttl_hours,
+)
 from .settings import Prices, load_settings
 from .subtitle_tiktok import resolve_subtitle_style, write_ass
 from .tts_align import rebuild_voice_with_native_hook, synthesize_voice
@@ -64,6 +70,21 @@ class UGCPipeline:
         # An exclusive claim prevents a repeated submission from deleting another
         # worker's workspace. It is removed along with tmp on normal completion.
         (tmp / ".claimed").touch(exist_ok=False)
+        if task_ttl_hours() > 0:
+            prune_expired_tasks(self.root, keep_task_id=folder.name)
+        if server_mode_enabled():
+            with render_slot(folder.name):
+                return self._execute(request, folder, tmp, ledger, on_progress)
+        return self._execute(request, folder, tmp, ledger, on_progress)
+
+    def _execute(
+        self,
+        request: UGCTaskRequest,
+        folder: Path,
+        tmp: Path,
+        ledger: Path,
+        on_progress: Progress | None,
+    ) -> UGCTaskResult:
         result = UGCTaskResult(task_id=folder.name, status="running")
         tracker = CostTracker(request.batch_count, Prices(), request.dry_run)
         stage_name = "script"

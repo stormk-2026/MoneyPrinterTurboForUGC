@@ -89,7 +89,7 @@ def test_actor_addition_and_temp_photo(ui, monkeypatch):
     ui.segmented_control(key="layout").set_value("pip_reaction")
     ui.text_input(key="product_name_input").set_value("CleanBoost")
     ui.text_input(key="pain_point_input").set_value("Out of space again?")
-    ui.file_uploader[0].upload("demo.mp4", b"fake-mp4", "video/mp4")
+    ui.file_uploader(key="product_clips_upload").upload("demo.mp4", b"fake-mp4", "video/mp4")
 
     def run(self, request, *, task_id, on_progress):
         assert request.dry_run is False
@@ -118,7 +118,7 @@ def test_actor_addition_and_temp_photo(ui, monkeypatch):
 def test_reject_unsafe_upload_name(ui, tmp_path):
     ui.text_input(key="product_name_input").set_value("CleanBoost")
     ui.text_input(key="pain_point_input").set_value("Out of space again?")
-    ui.file_uploader[0].upload("demo.mp4", b"fake-mp4", "video/mp4")
+    ui.file_uploader(key="product_clips_upload").upload("demo.mp4", b"fake-mp4", "video/mp4")
     ui.selectbox(key="actor").set_value("temp").run()
     ui.file_uploader(key="portrait").upload("../face.png", png(), "image/png")
     ui.button(key="generate").click().run()
@@ -154,7 +154,7 @@ def test_directory_shortcuts_are_fixed_and_local(ui, monkeypatch, tmp_path):
 def test_webui_surfaces_native_audio_status(ui, monkeypatch, tmp_path, native_used, expect_warning):
     ui.text_input(key="product_name_input").set_value("TalkMaker")
     ui.text_input(key="pain_point_input").set_value("Forgot lore again.")
-    ui.file_uploader[0].upload("demo.mp4", b"fake-mp4", "video/mp4")
+    ui.file_uploader(key="product_clips_upload").upload("demo.mp4", b"fake-mp4", "video/mp4")
 
     def run(self, request, *, task_id, on_progress):
         directory = self.task_directory(task_id)

@@ -17,14 +17,16 @@ def test_studio_modes_and_required_inputs():
     assert all(b.key != "demo" for b in studio.button)
     assert len(studio.selectbox(key="language").options) == 6
     assert len(studio.selectbox(key="hook_select").options) == 3
-    assert studio.file_uploader[0].accept_multiple_files
+    assert studio.file_uploader(key="product_clips_upload").accept_multiple_files
     studio.button(key="generate").click().run()
     assert "产品名称" in studio.error[0].value
     studio.text_input(key="product_name_input").set_value("Sample")
     studio.text_input(key="pain_point_input").set_value("Too slow")
     studio.button(key="generate").click().run()
     assert "1–3" in studio.error[0].value
-    studio.file_uploader[0].set_value([("clip.mp4", b"", "video/mp4")] * 4)
+    studio.file_uploader(key="product_clips_upload").set_value(
+        [("clip.mp4", b"", "video/mp4")] * 4
+    )
     studio.button(key="generate").click().run()
     assert "1–3" in studio.error[0].value
     assert not studio.exception
@@ -53,7 +55,9 @@ def test_uploaded_video_and_results_survive_reruns(tmp_path, monkeypatch):
     studio.text_input(key="product_name_input").set_value("Example")
     studio.text_input(key="pain_point_input").set_value("Lost time again?")
     studio.toggle[0].set_value(False)
-    studio.file_uploader[0].upload("../../bad name.mp4", mp4.read_bytes(), "video/mp4")
+    studio.file_uploader(key="product_clips_upload").upload(
+        "../../bad name.mp4", mp4.read_bytes(), "video/mp4"
+    )
     studio.button(key="generate").click().run()
     assert not studio.exception and not studio.error
     result, dry = studio.session_state["ugc_last"]
@@ -132,7 +136,9 @@ def test_polish_and_translate_brief_and_script_in_webui(tmp_path, monkeypatch):
     assert not studio.exception and not studio.error
     assert any("自定义翻译后的中文痛点" in m.value for m in studio.markdown)
 
-    studio.file_uploader[0].upload("demo.mp4", b"fake-mp4", "video/mp4")
+    studio.file_uploader(key="product_clips_upload").upload(
+        "demo.mp4", b"fake-mp4", "video/mp4"
+    )
     studio.button(key="generate").click().run()
     assert not studio.exception and not studio.error
     task_id = studio.session_state["ugc_last"][0].task_id
@@ -163,7 +169,9 @@ def test_subtitle_customization_and_auto_rotate_in_webui(tmp_path, monkeypatch):
     studio.checkbox(key="sub_uppercase").check()
     studio.text_input(key="product_name_input").set_value("TalkMaker")
     studio.text_input(key="pain_point_input").set_value("Forgot lore again.")
-    studio.file_uploader[0].upload("demo.mp4", b"fake-mp4", "video/mp4")
+    studio.file_uploader(key="product_clips_upload").upload(
+        "demo.mp4", b"fake-mp4", "video/mp4"
+    )
     studio.button(key="generate").click().run()
     assert not studio.exception and not studio.error
     assert captured[-1].preset == "white_box"
