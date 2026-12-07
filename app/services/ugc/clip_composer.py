@@ -21,8 +21,9 @@ def display_ratio(source: Path) -> float:
         *_VIDEO_INPUT,
         "-select_streams",
         "V:0",
-        "-show_entries",
-        "stream=width,height,sample_aspect_ratio:stream_side_data=rotation",
+        # ffprobe 4.4 can return rotation for the selected stream, but does
+        # not accept stream_side_data as a named -show_entries section.
+        "-show_streams",
         Path(source).resolve(),
     )
     if not data["streams"]:
@@ -34,8 +35,15 @@ def display_ratio(source: Path) -> float:
         num, den = map(int, sar.split(":"))
         ratio *= num / den
     # FFmpeg autorotates before running the filter graph.
-    side_data = stream.get("side_data_list", [])
-    if any(abs(d.get("rotation", 0)) % 180 == 90 for d in side_data):
+    rotation = next(
+        (d["rotation"] for d in stream.get("side_data_list", []) if "rotation" in d),
+        stream.get("tags", {}).get("rotate", 0),
+    )
+    try:
+        rotated = float(rotation) % 180 == 90
+    except (TypeError, ValueError):
+        rotated = False
+    if rotated:
         ratio = 1 / ratio
     return ratio
 
